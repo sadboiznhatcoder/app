@@ -11,7 +11,7 @@ const lookupSchema = z.object({
     .string()
     .trim()
     .toUpperCase()
-    .regex(/^NAT-[A-Z0-9]{4,12}$/, "Mã đơn hàng không đúng định dạng (VD: NAT-AB12CD34)"),
+    .regex(/^(NAT|SC|BG)-[A-Z0-9]{4,12}$/, "Mã không đúng định dạng (VD: NAT-AB12CD34 hoặc SC-AB12CD)"),
   phone: z.string().trim().transform(normalizePhone).refine((v) => VN_PHONE_REGEX.test(v), {
     message: "Số điện thoại không hợp lệ",
   }),
@@ -32,10 +32,7 @@ export async function POST(request: Request) {
     try {
       rawBody = await request.json();
     } catch {
-      return NextResponse.json(
-        { success: false, error: "Dữ liệu tra cứu không hợp lệ." },
-        { status: 400 }
-      );
+      return NextResponse.json({ success: false, error: "Dữ liệu tra cứu không hợp lệ." }, { status: 400 });
     }
 
     const parsed = lookupSchema.safeParse(rawBody);
@@ -54,10 +51,71 @@ export async function POST(request: Request) {
       );
     }
 
+    const code = parsed.data.orderCode;
+
+    // Branch 1: Repair / Quote request lookup (SC- / BG-)
+    if (code.startsWith("SC-") || code.startsWith("BG-")) {
+      let quote: {
+        request_code: string;
+        phone: string | null;
+        service_type: string;
+        area?: string | null;
+        controller?: string | null;
+        alarm_code?: string | null;
+        machine_type: string | null;
+        status: string;
+        created_at: string;
+        updated_at: string;
+      } | null = null;
+      let quoteError: { message?: string } | null = null;
+
+      const fullRes = await supabaseAdmin
+        .from("quote_requests")
+        .select("request_code, phone, service_type, area, controller, alarm_code, machine_type, status, created_at, updated_at")
+        .eq("request_code", code)
+        .maybeSingle();
+
+      quote = fullRes.data;
+      quoteError = fullRes.error;
+
+      if (quoteError?.message?.includes("column")) {
+        const fallbackRes = await supabaseAdmin
+          .from("quote_requests")
+          .select("request_code, phone, service_type, machine_type, status, created_at, updated_at")
+          .eq("request_code", code)
+          .maybeSingle();
+        quote = fallbackRes.data;
+        quoteError = fallbackRes.error;
+      }
+
+      if (quoteError || !quote || normalizePhone(String(quote.phone || "")) !== parsed.data.phone) {
+        return NextResponse.json(
+          { success: false, error: "Không tìm thấy yêu cầu khớp với mã và số điện thoại." },
+          { status: 404 }
+        );
+      }
+
+      return NextResponse.json({
+        success: true,
+        kind: "quote",
+        quote: {
+          requestCode: quote.request_code,
+          serviceType: quote.service_type,
+          area: quote.area || "",
+          controller: quote.controller || quote.machine_type || "",
+          alarmCode: quote.alarm_code || "",
+          status: quote.status,
+          createdAt: quote.created_at,
+          updatedAt: quote.updated_at,
+        },
+      });
+    }
+
+    // Branch 2: Order lookup (NAT-)
     const { data: order, error } = await supabaseAdmin
       .from("orders")
       .select("id, order_code, phone, status, total_vnd, total_amount, transfer_content, items, created_at, updated_at")
-      .eq("order_code", parsed.data.orderCode)
+      .eq("order_code", code)
       .maybeSingle();
 
     if (error || !order || normalizePhone(String(order.phone || "")) !== parsed.data.phone) {
@@ -78,6 +136,7 @@ export async function POST(request: Request) {
 
     return NextResponse.json({
       success: true,
+      kind: "order",
       order: {
         orderCode: order.order_code,
         status: order.status,

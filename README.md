@@ -1,108 +1,93 @@
 # N.A.T Automation — Web Platform & CMS Quản Trị Kỹ Thuật CNC
 
-Hệ thống website chính thức của **Công Ty TNHH Tự Động Hóa N.A.T** (`tailieucnc.xyz`). Chuyên gia sửa chữa máy CNC, bảo trì định kỳ, cung cấp linh kiện tự động hóa chính hãng (Fanuc, Siemens, Mitsubishi, Yaskawa) và hệ thống CMS Technical SEO Topic Cluster.
+Hệ thống website của **Công Ty TNHH Tự Động Hóa N.A.T** (`tailieucnc.xyz`): sửa chữa, bảo dưỡng máy CNC; cung cấp linh kiện tự động hóa (Fanuc, Siemens, Mitsubishi, Yaskawa); bài viết kỹ thuật SEO và quản trị bằng điện thoại.
 
 ---
 
-## 🛠️ Tech Stack & Kiến Trúc
+## Tech Stack
 
-- **Framework**: [Next.js 16 (App Router)](https://nextjs.org) + [React 19](https://react.dev)
-- **Styling**: [Tailwind CSS v4](https://tailwindcss.com) + [Lucide React](https://lucide.dev)
-- **Database & Auth**: [Supabase](https://supabase.com) (PostgreSQL với Row Level Security - RLS)
-- **AI Trợ Lý Ảo**: Groq Cloud SDK (`llama-3.3-70b-versatile`) + Fallback sang Google GenAI (`@google/genai` - `gemini-2.5-flash`)
-- **Thanh Toán**: VietQR API (MB Bank tự động sinh mã chuyển khoản chuẩn `NAT-XXXXXX`)
-- **Triển khai**: [Vercel](https://vercel.com) Edge/NodeJS Runtime
-
----
-
-## 🔒 Kiến Trúc Bảo Mật & Luồng Dữ Liệu
-
-1. **Supabase RLS (Row Level Security)**:
-   - Bảng `orders`: Khóa quyền `SELECT` công khai. Chỉ `authenticated` (Admin) và `service_role` (Server API) mới có quyền đọc thông tin đơn hàng, bảo vệ 100% PII của khách hàng.
-   - Bảng `posts`: Cho phép công khai `SELECT` (phục vụ SEO / Googlebot). Các thao tác `INSERT`, `UPDATE`, `DELETE` chỉ dành riêng cho Admin đăng nhập.
-2. **Server-side Checkout (`/api/orders`)**:
-   - Khách hàng không ghi trực tiếp vào Database. Mọi đơn hàng đều gửi qua API route server-side để xác thực dữ liệu bằng `Zod`.
-   - Server tự động tính lại tổng tiền dựa trên giá chuẩn, sinh mã đơn `order_code` (`NAT-XXXXXX`) làm nội dung chuyển khoản bảo mật thay cho việc ghép tên + SĐT.
-   - Giới hạn tần suất gọi (Rate Limiting) theo địa chỉ IP chống spam đơn hàng.
-3. **Admin Authentication**:
-   - Không lưu mật khẩu hoặc logic kiểm tra ở client-side.
-   - API `/api/admin/login` xác thực server-side bằng thuật toán so sánh chuỗi hằng số thời gian (`timingSafeEqual`) chống Timing Attacks và cấp HTTP-only Cookie (`admin_session`) an toàn.
-4. **Chống XSS**:
-   - Toàn bộ dữ liệu động đưa vào JSON-LD Schema được tuần tự hóa an toàn qua hàm `safeJsonLd()`.
+- **Framework**: Next.js 16.5 (App Router) + React 19.3 + TypeScript 5
+- **Styling**: Tailwind CSS v4 + Lucide React + Be Vietnam Pro (`next/font/google`)
+- **Database, Auth & Storage**: Supabase (PostgreSQL với RLS theo `public.is_admin()`)
+- **AI Trợ lý kỹ thuật**: Groq (`openai/gpt-oss-120b`, timeout 15s) → Fallback Google Gemini (`@google/genai`, `gemini-3.5-flash-lite`)
+- **Thanh toán**: VietQR (MB Bank, mã đơn ngẫu nhiên `NAT-XXXXXXXX`)
+- **Trình quản lý gói**: **Bun** (chỉ giữ một file khóa `bun.lock`)
 
 ---
 
-## 🚀 Hướng Dẫn Cài Đặt & Chạy Local
+## Kiến trúc bảo mật thực tế
 
-### 1. Yêu cầu hệ thống
-- Node.js >= 20.x
-- npm >= 10.x
+1. **Supabase Auth + bảng `public.admins`**:
+   - Quyền admin xác định bằng `public.is_admin()` (kiểm tra `user_id = (select auth.uid())` trong `public.admins` với `is_active = true`), **không** cấp quyền cho `authenticated` tùy tiện.
+   - Mọi trang `/admin/dashboard` và API `/api/admin/*` đều gọi `requireAdminPage()` / `requireAdminApi()` phía server. `proxy.ts` chỉ là lớp phụ.
+   - Module dùng `SUPABASE_SERVICE_ROLE_KEY` có `import "server-only"`.
+2. **Đặt hàng & trừ kho atomic (`/api/orders`)**:
+   - Trình duyệt chỉ gửi `{ id, quantity }`, thông tin nhận hàng và `idempotencyKey`.
+   - Server validate bằng Zod, gọi transaction PostgreSQL `create_order_atomic()` khóa dòng `FOR UPDATE`, tự tính giá VND từ DB, chống đơn trùng bằng `idempotency_key UNIQUE`, chặn sản phẩm "Liên hệ báo giá".
+3. **Bảo vệ chung**:
+   - Rate limit lưu bền trên PostgreSQL (`check_rate_limit`) cho đăng nhập, đặt hàng, yêu cầu sửa/báo giá, tra cứu, AI.
+   - Lọc XSS bài viết bằng `sanitize-html`; mọi JSON-LD qua `safeJsonLd()`.
+   - Kiểm tra magic-bytes và giới hạn dung lượng ảnh tải lên phía server.
+   - Security headers: CSP (không dùng `unsafe-eval` trên production), HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`, `frame-ancestors 'none'`.
 
-### 2. Cài đặt Dependencies
+---
+
+## Cài đặt & chạy local
+
 ```bash
-git clone https://github.com/sadboiznhatcoder/sadboiznhatcoder.git
-cd sadboiznhatcoder
-npm ci
-```
-
-### 3. Cấu hình Biến Môi Trường
-Sao chép file `.env.example` thành `.env.local` và điền các khóa API:
-```bash
+git clone https://github.com/sadboiznhatcoder/app.git
+cd app
+bun install
 cp .env.example .env.local
+bun run dev
 ```
 
-### 4. Thiết lập Cơ sở dữ liệu Supabase
-Truy cập **Supabase Dashboard** -> **SQL Editor** và chạy theo thứ tự:
-1. `supabase-schema.sql` (Tạo cấu trúc bảng `posts` chuẩn SEO).
-2. `orders-schema.sql` (Tạo bảng `orders` với RLS bảo mật).
-3. `supabase-migration-001-security.sql` (Chạy migration cập nhật bảo mật nếu DB đã có dữ liệu từ trước).
+Mở [http://localhost:3000](http://localhost:3000).
 
-### 5. Chạy môi trường Development
-```bash
-npm run dev
-```
-Truy cập [http://localhost:3000](http://localhost:3000) trên trình duyệt.
-
----
-
-## 🧪 Các Lệnh Kiểm Tra Chất Lượng Code
+## Kiểm tra chất lượng & test
 
 ```bash
-# Kiểm tra định dạng và quy chuẩn ESLint
-npm run lint
-
-# Kiểm tra kiểu dữ liệu TypeScript (Strict Typecheck)
-npm run typecheck
-
-# Build thử nghiệm môi trường Production
-npm run build
+bun run lint
+bun run typecheck
+bun test
+bun run build
+bun audit
 ```
 
 ---
 
-## 🌐 Cấu Hình Biến Môi Trường Trên Vercel
+## Thiết lập cơ sở dữ liệu Supabase
 
-Vào mục **Project Settings -> Environment Variables** trên Vercel và cấu hình các biến sau:
+Không chạy các file cũ trong `supabase/archive/`. Trên **Supabase Dashboard → SQL Editor**:
 
-| Tên biến | Bắt buộc | Mô tả |
-| :--- | :---: | :--- |
-| `NEXT_PUBLIC_SUPABASE_URL` | Có | URL project Supabase (`https://xxx.supabase.co`) |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Có | Public Anon Key của Supabase |
-| `SUPABASE_SERVICE_ROLE_KEY` | Có | Service Role Key (Chỉ dùng server-side để quản lý đơn) |
-| `GROQ_API_KEY` | Khuyên dùng | API Key của Groq Cloud để chạy trợ lý kỹ thuật AI |
-| `GROQ_MODEL` | Không | Mặc định: `llama-3.3-70b-versatile` |
-| `GEMINI_API_KEY` | Khuyên dùng | API Key của Google AI Studio (Dùng làm cơ chế Fallback tự động) |
-| `GEMINI_MODEL` | Không | Mặc định: `gemini-2.5-flash` |
-| `ADMIN_USERNAME` | Không | Tên tài khoản quản trị (Mặc định: `admin`) |
-| `ADMIN_PASSWORD` | Có | Mật khẩu truy cập trang quản trị `/admin` |
-| `ADMIN_SESSION_SECRET` | Khuyên dùng | Chuỗi ngẫu nhiên tối thiểu 32 ký tự để mã hóa session cookie |
+1. **Trước khi deploy code mới:** chạy `supabase/01_truoc_khi_deploy.sql` (chỉ thêm bảng/cột/hàm/index; code cũ vẫn chạy bình thường).
+2. Tạo tài khoản admin trong **Authentication → Users → Add user**.
+3. **Sau khi deploy & đăng nhập admin thành công:** chạy `supabase/02_sau_khi_deploy.sql` (bật RLS, gỡ toàn bộ policy cũ qua `pg_policies`, tạo policy chặt theo `public.is_admin()`).
+4. Kiểm thử RLS bằng `supabase/migrations/003_rls_verification_test.sql`.
 
 ---
 
-## 📞 Liên Hệ & Hỗ Trợ Kỹ Thuật
+## Biến môi trường
+
+| Tên biến | Bắt buộc | Phạm vi | Mô tả |
+| :--- | :---: | :---: | :--- |
+| `NEXT_PUBLIC_SITE_URL` | Có | Public | URL chính thức (VD: `https://tailieucnc.xyz`) |
+| `NEXT_PUBLIC_SUPABASE_URL` | Có | Public | URL project Supabase |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Có | Public | Anon key (chỉ đọc dữ liệu công khai qua RLS) |
+| `SUPABASE_SERVICE_ROLE_KEY` | Có | Server | Service role key (không dùng tiền tố `NEXT_PUBLIC_`) |
+| `GROQ_API_KEY` | Khuyên dùng | Server | Khóa Groq cho AI chính |
+| `GROQ_MODEL` | Không | Server | Mặc định: `openai/gpt-oss-120b` |
+| `GEMINI_API_KEY` | Khuyên dùng | Server | Khóa Gemini cho AI dự phòng |
+| `GEMINI_MODEL` | Không | Server | Mặc định: `gemini-3.5-flash-lite` |
+| `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | Không | Server | Thông báo đơn & yêu cầu sửa mới (không kèm PII) |
+| `RESEND_API_KEY` / `RESEND_FROM_EMAIL` / `RESEND_TO_EMAIL` | Không | Server | Thông báo email dự phòng |
+
+---
+
+## Liên hệ
 
 - **Công Ty TNHH Tự Động Hóa N.A.T**
 - **Trụ sở**: 74 Đại Hưng, Lạc Thị, Ngọc Hồi, Thanh Trì, Hà Nội
-- **Chi nhánh phục vụ**: Hà Nội, TP.HCM, Tây Ninh, Bình Dương, Đồng Nai, Long An
-- **Hotline Kỹ thuật 24/7**: 0912.258.461
+- **Khu vực phục vụ**: Hà Nội, TP.HCM, Tây Ninh, Bình Dương, Đồng Nai, Long An
+- **Hotline**: 0912.258.461
 - **Website**: [tailieucnc.xyz](https://tailieucnc.xyz)

@@ -61,13 +61,13 @@ RETURNS BOOLEAN
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
   SELECT EXISTS (
     SELECT 1
-    FROM public.admins
-    WHERE user_id = auth.uid()
-      AND is_active = true
+    FROM public.admins a
+    WHERE a.user_id = (SELECT auth.uid())
+      AND a.is_active = true
   );
 $$;
 
@@ -372,6 +372,10 @@ CREATE TABLE IF NOT EXISTS public.quote_requests (
   company_name TEXT,
   service_type TEXT NOT NULL DEFAULT 'sua-chua',
   machine_type TEXT,
+  area TEXT,
+  controller TEXT,
+  alarm_code TEXT,
+  images TEXT[] NOT NULL DEFAULT '{}',
   message TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'new',
   admin_note TEXT NOT NULL DEFAULT '',
@@ -379,17 +383,27 @@ CREATE TABLE IF NOT EXISTS public.quote_requests (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+ALTER TABLE public.quote_requests ADD COLUMN IF NOT EXISTS area TEXT;
+ALTER TABLE public.quote_requests ADD COLUMN IF NOT EXISTS controller TEXT;
+ALTER TABLE public.quote_requests ADD COLUMN IF NOT EXISTS alarm_code TEXT;
+ALTER TABLE public.quote_requests ADD COLUMN IF NOT EXISTS images TEXT[] NOT NULL DEFAULT '{}';
+
 DO $$
 BEGIN
-  IF NOT EXISTS (
+  IF EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conname = 'quote_requests_status_check'
       AND conrelid = 'public.quote_requests'::regclass
   ) THEN
-    ALTER TABLE public.quote_requests
-      ADD CONSTRAINT quote_requests_status_check
-      CHECK (status IN ('new', 'contacted', 'quoted', 'closed'));
+    ALTER TABLE public.quote_requests DROP CONSTRAINT quote_requests_status_check;
   END IF;
+
+  ALTER TABLE public.quote_requests
+    ADD CONSTRAINT quote_requests_status_check
+    CHECK (status IN (
+      'new', 'contacted', 'scheduled', 'repairing', 'testing',
+      'quoted', 'completed', 'closed', 'cancelled'
+    ));
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_quote_requests_created_at

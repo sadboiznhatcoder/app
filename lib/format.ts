@@ -104,8 +104,13 @@ export const ORDER_STATUS_META: Record<
 export const QUOTE_STATUS_META: Record<QuoteStatus, { label: string; textClass: string }> = {
   new: { label: "Mới tiếp nhận", textClass: "text-[#0B4F8A]" },
   contacted: { label: "Đã liên hệ", textClass: "text-[#8A5A00]" },
+  scheduled: { label: "Đã hẹn kiểm tra", textClass: "text-[#0B4F8A]" },
+  repairing: { label: "Đang sửa chữa", textClass: "text-[#8A5A00]" },
+  testing: { label: "Đang chạy thử", textClass: "text-[#175A4E]" },
   quoted: { label: "Đã báo giá", textClass: "text-[#175A4E]" },
+  completed: { label: "Hoàn tất", textClass: "text-[#166534]" },
   closed: { label: "Đã đóng", textClass: "text-[#525C69]" },
+  cancelled: { label: "Đã hủy", textClass: "text-[#991B1B]" },
 };
 
 /**

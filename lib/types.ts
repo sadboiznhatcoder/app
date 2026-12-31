@@ -4,7 +4,16 @@ export interface ProductSpec {
 }
 
 export type OrderStatus = "pending" | "paid" | "shipped" | "completed" | "cancelled";
-export type QuoteStatus = "new" | "contacted" | "quoted" | "closed";
+export type QuoteStatus =
+  | "new"
+  | "contacted"
+  | "scheduled"
+  | "repairing"
+  | "testing"
+  | "quoted"
+  | "completed"
+  | "closed"
+  | "cancelled";
 export type ParentGroup = "mua-ban" | "linh-kien" | "dich-vu";
 
 export interface Category {
@@ -118,6 +127,10 @@ export interface QuoteRequest {
   company_name: string | null;
   service_type: string;
   machine_type: string | null;
+  area?: string | null;
+  controller?: string | null;
+  alarm_code?: string | null;
+  images?: string[];
   message: string;
   status: QuoteStatus;
   admin_note: string;

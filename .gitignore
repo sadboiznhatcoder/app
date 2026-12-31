@@ -6,3 +6,4 @@ node_modules/
 .vercel
 *.tsbuildinfo
 app/.env.local
+.agent-notes/

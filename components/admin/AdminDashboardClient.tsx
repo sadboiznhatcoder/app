@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import Image from "next/image";
 import {
   LayoutDashboard,
   ShoppingBag,
@@ -40,6 +41,7 @@ import {
   slugify,
 } from "@/lib/format";
 import { SITE_CONFIG } from "@/lib/site-config";
+import { isSafeUrl } from "@/lib/sanitize";
 import { Button, DataTable, Input, Modal, Select, Textarea } from "@/components/ui/Primitives";
 
 type TabKey = "overview" | "orders" | "products" | "categories" | "posts" | "quotes";
@@ -1348,10 +1350,46 @@ export function AdminDashboardClient({ admin }: { admin: AdminUser }) {
                 <div className="font-semibold">{activeQuote.service_type}</div>
                 <div className="text-xs text-[#525C69]">{activeQuote.machine_type || "—"}</div>
               </div>
+              <div className="spec-cell p-3">
+                <div className="text-xs text-[#525C69]">Khu vực</div>
+                <div className="font-semibold">{activeQuote.area || "—"}</div>
+              </div>
+              <div className="spec-cell p-3">
+                <div className="text-xs text-[#525C69]">Hệ điều khiển / Mã lỗi</div>
+                <div className="font-semibold">
+                  {activeQuote.controller || "—"}
+                  {activeQuote.alarm_code ? ` · ${activeQuote.alarm_code}` : ""}
+                </div>
+              </div>
               <div className="spec-cell p-3 sm:col-span-2">
                 <div className="text-xs text-[#525C69]">Nội dung khách gửi</div>
                 <div className="whitespace-pre-line mt-1">{activeQuote.message}</div>
               </div>
+              {Array.isArray(activeQuote.images) && activeQuote.images.some((u) => isSafeUrl(u)) && (
+                <div className="spec-cell p-3 sm:col-span-2">
+                  <div className="text-xs text-[#525C69] mb-2">Ảnh lỗi khách gửi</div>
+                  <div className="flex flex-wrap gap-2">
+                    {activeQuote.images.filter((u) => isSafeUrl(u)).map((imgUrl, idx) => (
+                      <a
+                        key={`${imgUrl}-${idx}`}
+                        href={imgUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-block border border-[#D9DFE6] rounded overflow-hidden hover:border-[#0B4F8A]"
+                      >
+                        <Image
+                          src={imgUrl}
+                          alt={`Ảnh lỗi ${idx + 1} - ${activeQuote.request_code}`}
+                          width={80}
+                          height={80}
+                          unoptimized
+                          className="w-20 h-20 object-cover"
+                        />
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             <Select

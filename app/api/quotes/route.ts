@@ -7,6 +7,7 @@ import { getSupabaseAdminClient } from "@/lib/supabase/server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { normalizePhone, VN_PHONE_REGEX } from "@/lib/format";
 import { notifyNewQuote } from "@/lib/notify";
+import { isSafeUrl } from "@/lib/sanitize";
 
 const quoteSchema = z.object({
   customerName: z.string().trim().min(2, "Vui lòng nhập họ tên hoặc tên xưởng").max(120),
@@ -15,20 +16,29 @@ const quoteSchema = z.object({
   }),
   email: z.string().trim().email("Email không hợp lệ").max(160).optional().or(z.literal("")),
   companyName: z.string().trim().max(160).optional().or(z.literal("")),
+  area: z.string().trim().min(2, "Vui lòng chọn hoặc nhập khu vực").max(100).optional().or(z.literal("")),
   serviceType: z.enum(["sua-chua", "bao-duong", "gia-cong", "linh-kien", "khac"]),
+  controller: z.string().trim().max(80).optional().or(z.literal("")),
+  alarmCode: z.string().trim().max(80).optional().or(z.literal("")),
   machineType: z.string().trim().max(120).optional().or(z.literal("")),
-  message: z.string().trim().min(10, "Vui lòng mô tả nhu cầu ít nhất 10 ký tự").max(2000),
+  images: z
+    .array(z.string().trim().refine((u) => isSafeUrl(u), "URL ảnh không hợp lệ"))
+    .max(3)
+    .optional()
+    .default([]),
+  message: z.string().trim().min(5, "Vui lòng mô tả ngắn nhu cầu (ít nhất 5 ký tự)").max(2000),
   website: z.string().optional(), // honeypot
 });
 
-function generateRequestCode(): string {
+function generateRequestCode(serviceType: string): string {
+  const prefix = serviceType === "sua-chua" ? "SC" : "BG";
   const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
   const bytes = randomBytes(6);
   let suffix = "";
   for (let i = 0; i < 6; i++) {
     suffix += alphabet[bytes[i] % alphabet.length];
   }
-  return `BG-${suffix}`;
+  return `${prefix}-${suffix}`;
 }
 
 export async function POST(request: Request) {
@@ -72,18 +82,33 @@ export async function POST(request: Request) {
       );
     }
 
-    const requestCode = generateRequestCode();
-    const { error } = await supabaseAdmin.from("quote_requests").insert({
+    const requestCode = generateRequestCode(parsed.data.serviceType);
+    const basePayload = {
       request_code: requestCode,
       customer_name: parsed.data.customerName,
       phone: parsed.data.phone,
       email: parsed.data.email || null,
       company_name: parsed.data.companyName || null,
       service_type: parsed.data.serviceType,
-      machine_type: parsed.data.machineType || null,
+      machine_type: parsed.data.machineType || parsed.data.controller || null,
       message: parsed.data.message,
       status: "new",
-    });
+    };
+
+    const fullPayload = {
+      ...basePayload,
+      area: parsed.data.area || null,
+      controller: parsed.data.controller || null,
+      alarm_code: parsed.data.alarmCode || null,
+      images: parsed.data.images,
+    };
+
+    let { error } = await supabaseAdmin.from("quote_requests").insert(fullPayload);
+    // Safe fallback if optional columns haven't been migrated yet
+    if (error?.message?.includes("column")) {
+      const retry = await supabaseAdmin.from("quote_requests").insert(basePayload);
+      error = retry.error;
+    }
 
     if (error) {
       return NextResponse.json(

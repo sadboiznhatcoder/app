@@ -7,7 +7,17 @@ import { getSupabaseAdminClient } from "@/lib/supabase/server";
 
 const updateQuoteSchema = z.object({
   id: z.string().uuid(),
-  status: z.enum(["new", "contacted", "quoted", "closed"]),
+  status: z.enum([
+    "new",
+    "contacted",
+    "scheduled",
+    "repairing",
+    "testing",
+    "quoted",
+    "completed",
+    "closed",
+    "cancelled",
+  ]),
   admin_note: z.string().trim().max(1000).optional().default(""),
 });
 

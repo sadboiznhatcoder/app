@@ -43,14 +43,18 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
 };
 
-const organizationSchema = {
+const localBusinessSchema = {
   "@context": "https://schema.org",
-  "@type": "Organization",
+  "@type": "LocalBusiness",
   name: SITE_CONFIG.companyName,
   alternateName: SITE_CONFIG.brandName,
   url: SITE_CONFIG.siteUrl,
   telephone: `+84${SITE_CONFIG.phoneRaw.replace(/^0/, "")}`,
   email: SITE_CONFIG.email,
+  areaServed: SITE_CONFIG.serviceAreas.map((name) => ({
+    "@type": "AdministrativeArea",
+    name,
+  })),
   address: {
     "@type": "PostalAddress",
     streetAddress: SITE_CONFIG.address,
@@ -64,7 +68,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <head>
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: safeJsonLd(organizationSchema) }}
+          dangerouslySetInnerHTML={{ __html: safeJsonLd(localBusinessSchema) }}
         />
       </head>
       <body className="min-h-screen flex flex-col bg-[#F7F8FA] text-[#14181D] antialiased">
