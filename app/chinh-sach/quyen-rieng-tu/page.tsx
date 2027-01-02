@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SITE_CONFIG } from "@/lib/site-config";
+import { buildPageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Chính sách quyền riêng tư",
   description: `Cách ${SITE_CONFIG.brandName} thu thập, sử dụng và bảo vệ thông tin khách hàng.`,
-  alternates: { canonical: `${SITE_CONFIG.siteUrl}/chinh-sach/quyen-rieng-tu` },
-};
+  pathname: "/chinh-sach/quyen-rieng-tu",
+});
 
 export default function QuyenRiengTuPolicyPage() {
   return (

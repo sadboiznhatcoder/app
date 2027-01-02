@@ -9,11 +9,16 @@ export function ProductCard({ product }: { product: Product }) {
   const priceLabel = formatProductPrice(product);
   const categoryLabel = product.category === "mua-ban" ? "Máy CNC" : "Linh kiện";
   const inStock = product.quantity > 0;
+  const stockLabel = !inStock
+    ? "Đặt trước"
+    : product.quantity <= 3
+    ? `Sắp hết (${product.quantity})`
+    : `Còn ${product.quantity}`;
 
   return (
     <Link
       href={`/san-pham/${product.slug}`}
-      className="group bg-white border border-[#D9DFE6] rounded-md overflow-hidden flex flex-col hover:border-[#0B4F8A] transition-colors"
+      className="group bg-white border border-[#D9DFE6] rounded-md overflow-hidden flex flex-col hover:border-[#0B4F8A] transition-colors duration-150"
     >
       <div className="relative aspect-[4/3] bg-[#EFF2F6] overflow-hidden">
         {thumb ? (
@@ -33,8 +38,8 @@ export function ProductCard({ product }: { product: Product }) {
       </div>
 
       <div className="p-3.5 flex flex-col flex-1 gap-1.5">
-        <div className="text-xs text-[#525C69] flex items-center gap-1.5 truncate">
-          <span>{categoryLabel}</span>
+        <div className="text-xs text-[#525C69] flex items-center gap-1.5 min-w-0">
+          <span className="shrink-0">{categoryLabel}</span>
           {product.sku && (
             <>
               <span aria-hidden="true">·</span>
@@ -43,14 +48,22 @@ export function ProductCard({ product }: { product: Product }) {
           )}
         </div>
 
-        <h3 className="text-sm font-semibold text-[#14181D] line-clamp-2 min-h-[2.5em] leading-snug group-hover:text-[#0B4F8A] transition-colors">
+        <h3 className="text-sm font-semibold text-[#14181D] line-clamp-2 min-h-[2.5em] leading-snug group-hover:text-[#0B4F8A] transition-colors duration-150">
           {product.name}
         </h3>
 
-        <div className="mt-auto pt-2 flex items-baseline justify-between gap-2 border-t border-[#ECEFF3]">
+        <div className="mt-auto pt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 border-t border-[#ECEFF3]">
           <span className="text-sm font-bold text-[#0B4F8A] tabular-nums">{priceLabel}</span>
-          <span className="text-xs text-[#525C69] whitespace-nowrap shrink-0">
-            {inStock ? `Còn ${product.quantity}` : "Đặt hàng"}
+          <span
+            className={`text-xs whitespace-nowrap shrink-0 ${
+              !inStock
+                ? "text-[#525C69]"
+                : product.quantity <= 3
+                ? "text-[#B45309] font-semibold"
+                : "text-[#166534]"
+            }`}
+          >
+            {stockLabel}
           </span>
         </div>
       </div>

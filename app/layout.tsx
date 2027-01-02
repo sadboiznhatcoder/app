@@ -3,10 +3,12 @@ import { Be_Vietnam_Pro } from "next/font/google";
 import "./globals.css";
 import { SITE_CONFIG } from "@/lib/site-config";
 import { safeJsonLd } from "@/lib/sanitize";
+import { buildWebsiteSchema } from "@/lib/seo";
 import { CartProvider } from "./utils/CartContext";
 import { SiteHeader } from "@/components/layout/SiteHeader";
 import { SiteFooter } from "@/components/layout/SiteFooter";
 import { ChatWidget } from "@/components/chat/ChatWidget";
+import { NetworkStatusBanner } from "@/components/ui/NetworkStatusBanner";
 
 const beVietnamPro = Be_Vietnam_Pro({
   subsets: ["latin", "vietnamese"],
@@ -62,6 +64,8 @@ const localBusinessSchema = {
   },
 };
 
+const websiteSchema = buildWebsiteSchema();
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="vi" className={beVietnamPro.className}>
@@ -69,6 +73,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: safeJsonLd(localBusinessSchema) }}
+        />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{ __html: safeJsonLd(websiteSchema) }}
         />
       </head>
       <body className="min-h-screen flex flex-col bg-[#F7F8FA] text-[#14181D] antialiased">
@@ -80,6 +88,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         </a>
         <CartProvider>
           <SiteHeader />
+          <NetworkStatusBanner />
           <div id="main-content" className="flex-1">
             {children}
           </div>

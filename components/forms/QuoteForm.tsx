@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, ImagePlus, X } from "lucide-react";
 import { SITE_CONFIG } from "@/lib/site-config";
@@ -83,6 +83,7 @@ export function QuoteForm({ defaultServiceType = "sua-chua", defaultMessage = ""
 
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [requestCode, setRequestCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -156,6 +157,7 @@ export function QuoteForm({ defaultServiceType = "sua-chua", defaultMessage = ""
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError(null);
 
     if (customerName.trim().length < 2) {
@@ -177,6 +179,7 @@ export function QuoteForm({ defaultServiceType = "sua-chua", defaultMessage = ""
 
     const controllerAbort = new AbortController();
     const timeoutId = setTimeout(() => controllerAbort.abort(), 15000);
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -222,6 +225,7 @@ export function QuoteForm({ defaultServiceType = "sua-chua", defaultMessage = ""
       }
     } finally {
       clearTimeout(timeoutId);
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -407,8 +411,16 @@ export function QuoteForm({ defaultServiceType = "sua-chua", defaultMessage = ""
         </div>
       )}
 
-      <Button type="submit" variant="buy" size="lg" disabled={isSubmitting || uploading} className="w-full sm:w-auto">
-        {isSubmitting ? "Đang gửi yêu cầu..." : "Gửi yêu cầu"}
+      <Button
+        type="submit"
+        variant="buy"
+        size="lg"
+        loading={isSubmitting}
+        loadingText="Đang gửi yêu cầu..."
+        disabled={uploading}
+        className="w-full sm:w-auto"
+      >
+        Gửi yêu cầu
       </Button>
     </form>
   );

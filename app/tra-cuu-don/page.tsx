@@ -1,17 +1,34 @@
 "use client";
 
-import React, { useEffect, useState, Suspense } from "react";
+import React, { useEffect, useRef, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
-import { Search } from "lucide-react";
+import { ExternalLink, FileText, Search } from "lucide-react";
 import { formatDateVi, formatVnd, normalizePhone, ORDER_STATUS_META, QUOTE_STATUS_META } from "@/lib/format";
+import { sanitizeEinvoiceLookupUrl } from "@/lib/einvoice";
 import type { OrderItemSnapshot, OrderStatus, QuoteStatus } from "@/lib/types";
 import { Button, Input } from "@/components/ui/Primitives";
+import { OrderExpiryCountdown } from "@/components/orders/OrderExpiryCountdown";
 
 interface LookupOrder {
   orderCode: string;
+  documentNo?: string | null;
   status: OrderStatus;
   totalAmount: number;
+  subtotalVnd?: number | null;
+  vatAmountVnd?: number | null;
+  vatRatePct?: number | null;
+  priceIncludesVat?: boolean | null;
+  einvoice?: {
+    status: string;
+    series: string;
+    number: string;
+    lookupCode: string;
+    lookupUrl: string;
+    issuedAt: string | null;
+  } | null;
   transferContent: string;
+  expiresAt?: string | null;
+  cancelledAt?: string | null;
   createdAt: string;
   updatedAt: string;
   items: OrderItemSnapshot[];
@@ -20,6 +37,7 @@ interface LookupOrder {
 
 interface LookupQuote {
   requestCode: string;
+  documentNo?: string | null;
   serviceType: string;
   area: string;
   controller: string;
@@ -43,6 +61,7 @@ function TraCuuDonContent() {
   const [orderCode, setOrderCode] = useState("");
   const [phone, setPhone] = useState("");
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [order, setOrder] = useState<LookupOrder | null>(null);
   const [quote, setQuote] = useState<LookupQuote | null>(null);
@@ -54,6 +73,7 @@ function TraCuuDonContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError(null);
     setOrder(null);
     setQuote(null);
@@ -63,6 +83,7 @@ function TraCuuDonContent() {
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     try {
       const res = await fetch("/api/orders/lookup", {
@@ -92,6 +113,7 @@ function TraCuuDonContent() {
     } catch {
       setError("Không thể kết nối máy chủ. Vui lòng thử lại sau.");
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -105,7 +127,7 @@ function TraCuuDonContent() {
       <header className="space-y-1.5 pb-4 border-b border-[#D9DFE6]">
         <h1 className="text-2xl sm:text-3xl font-bold text-[#14181D]">Tra cứu đơn hàng & sửa chữa</h1>
         <p className="text-sm text-[#525C69]">
-          Nhập mã đơn hàng (VD: <strong>NAT-AB12CD34</strong>) hoặc mã yêu cầu sửa chữa (VD: <strong>SC-AB12CD</strong>) cùng số điện thoại đã đăng ký.
+          Nhập mã đơn hàng (VD: <strong>NAT-AB12CD34</strong>, số chứng từ <strong>BH-202612-0001</strong>) hoặc mã yêu cầu sửa chữa (VD: <strong>SC-AB12CD</strong>) cùng số điện thoại đã đăng ký.
         </p>
       </header>
 
@@ -139,9 +161,9 @@ function TraCuuDonContent() {
           </div>
         )}
 
-        <Button type="submit" disabled={loading}>
+        <Button type="submit" loading={loading} loadingText="Đang tra cứu...">
           <Search size={16} aria-hidden="true" />
-          {loading ? "Đang tra cứu..." : "Kiểm tra tiến độ"}
+          Kiểm tra tiến độ
         </Button>
       </form>
 
@@ -151,6 +173,11 @@ function TraCuuDonContent() {
             <div>
               <div className="text-xs text-[#525C69]">Mã yêu cầu sửa chữa / báo giá</div>
               <div className="text-xl font-bold text-[#14181D] tabular-nums">{quote.requestCode}</div>
+              {quote.documentNo && (
+                <div className="text-xs text-[#525C69] mt-0.5 tabular-nums">
+                  Số chứng từ: <strong className="text-[#14181D]">{quote.documentNo}</strong>
+                </div>
+              )}
               <div className="text-xs text-[#525C69] mt-0.5 tabular-nums">
                 Gửi lúc: {formatDateVi(quote.createdAt, true)}
               </div>
@@ -207,6 +234,11 @@ function TraCuuDonContent() {
             <div>
               <div className="text-xs text-[#525C69]">Mã đơn hàng</div>
               <div className="text-xl font-bold text-[#14181D] tabular-nums">{order.orderCode}</div>
+              {order.documentNo && (
+                <div className="text-xs text-[#525C69] mt-0.5 tabular-nums">
+                  Số chứng từ: <strong className="text-[#14181D]">{order.documentNo}</strong>
+                </div>
+              )}
               <div className="text-xs text-[#525C69] mt-0.5 tabular-nums">
                 Đặt lúc: {formatDateVi(order.createdAt, true)}
               </div>
@@ -218,16 +250,61 @@ function TraCuuDonContent() {
 
           <p className="text-sm text-[#525C69]">{statusMeta.description}</p>
 
+          {order.status === "pending" && order.expiresAt && (
+            <OrderExpiryCountdown expiresAt={order.expiresAt} />
+          )}
+
           <div className="spec-grid grid grid-cols-1 sm:grid-cols-2">
             <div className="spec-cell px-4 py-2.5">
               <div className="text-xs text-[#525C69]">Tổng tiền</div>
               <div className="text-base font-bold text-[#0B4F8A] tabular-nums">{formatVnd(order.totalAmount)}</div>
+              {typeof order.subtotalVnd === "number" && typeof order.vatAmountVnd === "number" && (
+                <div className="text-xs text-[#525C69] mt-0.5 tabular-nums">
+                  Trước thuế: {formatVnd(order.subtotalVnd)} · VAT ({order.vatRatePct ?? 10}%): {formatVnd(order.vatAmountVnd)}
+                </div>
+              )}
             </div>
             <div className="spec-cell px-4 py-2.5">
               <div className="text-xs text-[#525C69]">Nội dung chuyển khoản</div>
               <div className="text-base font-bold text-[#14181D] tabular-nums">{order.transferContent}</div>
             </div>
           </div>
+
+          {order.einvoice && order.einvoice.number && (
+            <div className="bg-[#F0FDF4] border border-[#86EFAC] rounded-md p-4 space-y-1.5 text-sm">
+              <div className="font-bold text-[#166534] flex items-center gap-1.5">
+                <FileText size={16} aria-hidden="true" />
+                Hóa đơn điện tử đã phát hành
+              </div>
+              <div className="text-[#14181D] tabular-nums">
+                Ký hiệu: <strong>{order.einvoice.series || "—"}</strong> · Số hóa đơn:{" "}
+                <strong>{order.einvoice.number}</strong>
+              </div>
+              {order.einvoice.lookupCode && (
+                <div className="text-xs text-[#525C69] tabular-nums">
+                  Mã tra cứu: <strong className="text-[#14181D]">{order.einvoice.lookupCode}</strong>
+                </div>
+              )}
+              {order.einvoice.issuedAt && (
+                <div className="text-xs text-[#525C69] tabular-nums">
+                  Ngày phát hành: {formatDateVi(order.einvoice.issuedAt, true)}
+                </div>
+              )}
+              {sanitizeEinvoiceLookupUrl(order.einvoice.lookupUrl) && (
+                <div className="pt-1">
+                  <a
+                    href={sanitizeEinvoiceLookupUrl(order.einvoice.lookupUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B4F8A] hover:underline"
+                  >
+                    Mở trang tra cứu hóa đơn điện tử
+                    <ExternalLink size={13} aria-hidden="true" />
+                  </a>
+                </div>
+              )}
+            </div>
+          )}
 
           {order.items.length > 0 && (
             <div className="space-y-2">

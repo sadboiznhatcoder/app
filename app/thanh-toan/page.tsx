@@ -1,13 +1,21 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { Trash2, Minus, Plus, CheckCircle2, Copy, Check, ArrowLeft, Wrench } from "lucide-react";
+import { Trash2, Minus, Plus, CheckCircle2, Copy, Check, ArrowLeft, Wrench, AlertTriangle } from "lucide-react";
 import { useCart } from "@/app/utils/CartContext";
 import { SITE_CONFIG, buildVietQrUrl } from "@/lib/site-config";
 import { formatVnd, normalizePhone, VN_PHONE_REGEX } from "@/lib/format";
 import { Button, Input, Textarea, EmptyState } from "@/components/ui/Primitives";
+import { OrderExpiryCountdown } from "@/components/orders/OrderExpiryCountdown";
+import {
+  calculateOrderVatSummary,
+  checkHighValueOrderPolicy,
+  DEFAULT_ACCOUNTING_TAX_SETTINGS,
+  validateVnTaxCode,
+} from "@/lib/tax-documents";
+import type { AccountingTaxSettings, VatRateOption } from "@/lib/types";
 
 const DRAFT_KEY = "nat_checkout_draft_v1";
 const IDEMPOTENCY_KEY_STORAGE = "nat_checkout_idem_v1";
@@ -34,10 +42,32 @@ const EMPTY_DRAFT: CheckoutDraft = {
 
 interface OrderSuccessData {
   orderCode: string;
+  documentNo?: string | null;
   transferContent: string;
   totalAmount: number;
+  subtotalVnd?: number;
+  vatAmountVnd?: number;
+  vatRatePct?: VatRateOption;
+  priceIncludesVat?: boolean;
   status: string;
   duplicate?: boolean;
+  expiresAt?: string | null;
+}
+
+interface TaxPreviewResponse {
+  rules: Pick<
+    AccountingTaxSettings,
+    "priceIncludesVat" | "defaultVatRate" | "highValueThresholdVnd" | "requireCompanyInfoOverThreshold"
+  >;
+  summary: {
+    subtotalVnd: number;
+    vatAmountVnd: number;
+    totalVnd: number;
+    vatRatePct: VatRateOption;
+    priceIncludesVat: boolean;
+    hasMixedRates: boolean;
+  } | null;
+  requiresCompanyInvoice: boolean;
 }
 
 function getOrCreateIdempotencyKey(): string {
@@ -68,6 +98,7 @@ export default function ThanhToanPage() {
   const [successData, setSuccessData] = useState<OrderSuccessData | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [draftLoaded, setDraftLoaded] = useState(false);
+  const [taxPreview, setTaxPreview] = useState<TaxPreviewResponse | null>(null);
 
   useEffect(() => {
     try {
@@ -104,6 +135,59 @@ export default function ThanhToanPage() {
     }
   }, [draft, draftLoaded, successData]);
 
+  useEffect(() => {
+    if (!isHydrated || items.length === 0) {
+      setTaxPreview(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetch("/api/tax-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      body: JSON.stringify({
+        items: items.map((item) => ({ id: item.id, quantity: item.quantity })),
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload: (TaxPreviewResponse & { success?: boolean }) | null) => {
+        if (payload?.success && payload.rules) {
+          setTaxPreview({
+            rules: payload.rules,
+            summary: payload.summary ?? null,
+            requiresCompanyInvoice: Boolean(payload.requiresCompanyInvoice),
+          });
+        }
+      })
+      .catch(() => {
+        // Silent fallback to local calculation
+      });
+    return () => controller.abort();
+  }, [items, isHydrated]);
+
+  const activeTaxRules = taxPreview?.rules ?? {
+    priceIncludesVat: DEFAULT_ACCOUNTING_TAX_SETTINGS.priceIncludesVat,
+    defaultVatRate: DEFAULT_ACCOUNTING_TAX_SETTINGS.defaultVatRate,
+    highValueThresholdVnd: DEFAULT_ACCOUNTING_TAX_SETTINGS.highValueThresholdVnd,
+    requireCompanyInfoOverThreshold: DEFAULT_ACCOUNTING_TAX_SETTINGS.requireCompanyInfoOverThreshold,
+  };
+  const computedVat =
+    taxPreview?.summary ??
+    calculateOrderVatSummary(
+      items.map((item) => ({ baseTotalVnd: item.priceVnd * item.quantity })),
+      activeTaxRules
+    );
+  const displayTotalVnd = computedVat.totalVnd > 0 ? computedVat.totalVnd : getTotal();
+  const requiresHighValueCompanyInfo =
+    activeTaxRules.requireCompanyInfoOverThreshold &&
+    displayTotalVnd >= activeTaxRules.highValueThresholdVnd;
+
+  useEffect(() => {
+    if (requiresHighValueCompanyInfo && !needInvoice) {
+      setNeedInvoice(true);
+    }
+  }, [requiresHighValueCompanyInfo, needInvoice]);
+
   const updateField = (key: keyof CheckoutDraft, value: string) => {
     setDraft((prev) => ({ ...prev, [key]: value }));
     if (errors[key]) {
@@ -125,6 +209,25 @@ export default function ThanhToanPage() {
     if (draft.address.trim().length < 5) {
       next.address = "Vui lòng nhập địa chỉ nhận hàng đầy đủ.";
     }
+    if (needInvoice && draft.taxCode.trim() && !validateVnTaxCode(draft.taxCode)) {
+      next.taxCode = "Mã số thuế chưa đúng định dạng Việt Nam (10 số hoặc 10-3 số).";
+    }
+    const policy = checkHighValueOrderPolicy({
+      totalVnd: displayTotalVnd,
+      companyName: draft.companyName,
+      taxCode: draft.taxCode,
+      settings: activeTaxRules,
+    });
+    if (policy.requiresCompanyInvoiceCheck && policy.missingFields.length > 0) {
+      if (!draft.companyName.trim()) {
+        next.companyName = "Đơn từ 20 triệu cần tên công ty / đơn vị nhận hóa đơn.";
+      }
+      if (!draft.taxCode.trim()) {
+        next.taxCode = "Đơn từ 20 triệu cần mã số thuế để đối soát hóa đơn.";
+      } else if (!validateVnTaxCode(draft.taxCode)) {
+        next.taxCode = "Mã số thuế chưa đúng định dạng Việt Nam (10 số hoặc 10-3 số).";
+      }
+    }
     setErrors(next);
     return Object.keys(next).length === 0;
   };
@@ -139,8 +242,11 @@ export default function ThanhToanPage() {
     }
   };
 
+  const submittingRef = useRef(false);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setSubmitError(null);
 
     if (items.length === 0) {
@@ -153,6 +259,7 @@ export default function ThanhToanPage() {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const response = await fetch("/api/orders", {
@@ -165,8 +272,8 @@ export default function ThanhToanPage() {
           phone: normalizePhone(draft.phone),
           email: draft.email.trim(),
           address: draft.address.trim(),
-          companyName: needInvoice ? draft.companyName.trim() : "",
-          taxCode: needInvoice ? draft.taxCode.trim() : "",
+          companyName: needInvoice || requiresHighValueCompanyInfo ? draft.companyName.trim() : "",
+          taxCode: needInvoice || requiresHighValueCompanyInfo ? draft.taxCode.trim() : "",
           note: draft.note.trim(),
           website,
           items: items.map((item) => ({
@@ -180,10 +287,16 @@ export default function ThanhToanPage() {
         success?: boolean;
         error?: string;
         orderCode?: string;
+        documentNo?: string | null;
         transferContent?: string;
         totalAmount?: number;
+        subtotalVnd?: number;
+        vatAmountVnd?: number;
+        vatRatePct?: VatRateOption;
+        priceIncludesVat?: boolean;
         status?: string;
         duplicate?: boolean;
+        expiresAt?: string | null;
       };
 
       if (!response.ok || !payload.success || !payload.orderCode || !payload.transferContent) {
@@ -195,10 +308,16 @@ export default function ThanhToanPage() {
 
       setSuccessData({
         orderCode: payload.orderCode,
+        documentNo: payload.documentNo ?? null,
         transferContent: payload.transferContent,
         totalAmount: Number(payload.totalAmount ?? 0),
+        subtotalVnd: typeof payload.subtotalVnd === "number" ? payload.subtotalVnd : undefined,
+        vatAmountVnd: typeof payload.vatAmountVnd === "number" ? payload.vatAmountVnd : undefined,
+        vatRatePct: payload.vatRatePct,
+        priceIncludesVat: payload.priceIncludesVat,
         status: payload.status ?? "pending",
         duplicate: payload.duplicate,
+        expiresAt: payload.expiresAt ?? null,
       });
 
       clearCart();
@@ -220,6 +339,7 @@ export default function ThanhToanPage() {
       }
     } finally {
       clearTimeout(timeoutId);
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -259,6 +379,11 @@ export default function ThanhToanPage() {
                   {copiedField === "orderCode" ? "Đã chép" : "Chép"}
                 </button>
               </div>
+              {successData.documentNo && (
+                <div className="text-xs text-[#525C69] mt-1 tabular-nums">
+                  Số chứng từ: <strong className="text-[#14181D]">{successData.documentNo}</strong>
+                </div>
+              )}
             </div>
 
             <div className="spec-cell px-4 py-3">
@@ -266,8 +391,17 @@ export default function ThanhToanPage() {
               <div className="text-lg font-bold text-[#14181D] tabular-nums mt-0.5">
                 {formatVnd(successData.totalAmount)}
               </div>
+              {typeof successData.subtotalVnd === "number" && typeof successData.vatAmountVnd === "number" && (
+                <div className="text-xs text-[#525C69] mt-1 tabular-nums">
+                  Trước thuế: {formatVnd(successData.subtotalVnd)} · VAT ({successData.vatRatePct ?? 10}%): {formatVnd(successData.vatAmountVnd)}
+                </div>
+              )}
             </div>
           </div>
+
+          {successData.status === "pending" && successData.expiresAt && (
+            <OrderExpiryCountdown expiresAt={successData.expiresAt} />
+          )}
         </div>
 
         <div className="bg-white border border-[#D9DFE6] rounded-md p-6 sm:p-8 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
@@ -482,31 +616,50 @@ export default function ThanhToanPage() {
               error={errors.address}
             />
 
+            {requiresHighValueCompanyInfo && (
+              <div
+                role="status"
+                className="flex items-start gap-2.5 bg-[#FFFBEB] border border-[#FCD34D] text-[#92400E] text-xs sm:text-sm px-4 py-3 rounded-md"
+              >
+                <AlertTriangle size={18} className="shrink-0 mt-0.5 text-[#B45309]" aria-hidden="true" />
+                <div>
+                  <strong>Đơn hàng từ {formatVnd(activeTaxRules.highValueThresholdVnd)}:</strong> theo quy định thanh toán không dùng tiền mặt và đối soát hóa đơn VAT, vui lòng điền <strong>Tên công ty</strong>, <strong>Mã số thuế</strong> và chuyển khoản đúng từ tài khoản công ty (nếu lấy hóa đơn doanh nghiệp).
+                </div>
+              </div>
+            )}
+
             <label className="inline-flex items-center gap-2 text-sm font-semibold text-[#14181D] min-h-[44px] cursor-pointer">
               <input
                 type="checkbox"
-                checked={needInvoice}
+                checked={needInvoice || requiresHighValueCompanyInfo}
+                disabled={requiresHighValueCompanyInfo}
                 onChange={(e) => setNeedInvoice(e.target.checked)}
                 className="w-4 h-4 accent-[#0B4F8A]"
               />
-              Cần xuất hóa đơn công ty (VAT)
+              {requiresHighValueCompanyInfo
+                ? "Thông tin công ty & hóa đơn VAT (bắt buộc cho đơn giá trị lớn)"
+                : "Cần xuất hóa đơn công ty (VAT)"}
             </label>
 
-            {needInvoice && (
+            {(needInvoice || requiresHighValueCompanyInfo) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 bg-[#F7F8FA] border border-[#D9DFE6] rounded-md">
                 <Input
                   id="checkout-company"
                   label="Tên công ty / xưởng"
+                  required={requiresHighValueCompanyInfo}
                   placeholder="Công ty TNHH Cơ khí..."
                   value={draft.companyName}
                   onChange={(e) => updateField("companyName", e.target.value)}
+                  error={errors.companyName}
                 />
                 <Input
                   id="checkout-tax"
                   label="Mã số thuế"
-                  placeholder="010xxxxxxx"
+                  required={requiresHighValueCompanyInfo}
+                  placeholder="0312345678 hoặc 0312345678-001"
                   value={draft.taxCode}
                   onChange={(e) => updateField("taxCode", e.target.value)}
+                  error={errors.taxCode}
                 />
               </div>
             )}
@@ -533,10 +686,11 @@ export default function ThanhToanPage() {
                 type="submit"
                 variant="buy"
                 size="lg"
-                disabled={isSubmitting}
+                loading={isSubmitting}
+                loadingText="Đang tạo đơn hàng..."
                 className="w-full"
               >
-                {isSubmitting ? "Đang tạo đơn hàng..." : `Xác nhận đặt hàng · ${formatVnd(getTotal())}`}
+                {`Xác nhận đặt hàng · ${formatVnd(displayTotalVnd)}`}
               </Button>
               <p className="text-xs text-[#525C69] text-center">
                 Giá và tồn kho được kiểm tra lại trực tiếp từ máy chủ khi bạn đặt hàng. Không cần đăng nhập.
@@ -615,14 +769,32 @@ export default function ThanhToanPage() {
             </ul>
 
             <div className="pt-3 border-t border-[#D9DFE6] space-y-2 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="text-[#525C69]">Tạm tính</span>
+              <div className="flex items-center justify-between text-xs text-[#525C69]">
+                <span>Tạm tính trước thuế</span>
+                <span className="font-semibold text-[#14181D] tabular-nums">
+                  {formatVnd(computedVat.subtotalVnd)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs text-[#525C69]">
+                <span>
+                  {computedVat.hasMixedRates
+                    ? "Thuế GTGT (theo từng mặt hàng)"
+                    : `Thuế GTGT (VAT ${computedVat.vatRatePct}%)`}
+                </span>
+                <span className="font-semibold text-[#14181D] tabular-nums">
+                  {formatVnd(computedVat.vatAmountVnd)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-[#ECEFF3]">
+                <span className="font-semibold text-[#14181D]">Tổng thanh toán</span>
                 <span className="font-bold text-lg text-[#0B4F8A] tabular-nums">
-                  {formatVnd(getTotal())}
+                  {formatVnd(displayTotalVnd)}
                 </span>
               </div>
               <p className="text-xs text-[#525C69]">
-                Phương thức thanh toán: chuyển khoản ngân hàng qua mã VietQR sau khi xác nhận đơn. Chi phí vận chuyển (nếu có) sẽ được thông báo khi xác nhận đơn.
+                {computedVat.priceIncludesVat
+                  ? "Giá niêm yết đã bao gồm VAT. Phương thức thanh toán: chuyển khoản ngân hàng qua mã VietQR sau khi xác nhận đơn."
+                  : "Giá chưa bao gồm VAT — tổng thanh toán đã cộng thuế GTGT theo cấu hình. Chuyển khoản qua mã VietQR sau khi xác nhận đơn."}
               </p>
             </div>
           </aside>

@@ -1,12 +1,18 @@
 export const runtime = "nodejs";
 
-import { randomBytes } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSupabaseAdminClient } from "@/lib/supabase/server";
 import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { normalizePhone, VN_PHONE_REGEX } from "@/lib/format";
 import { notifyNewOrder } from "@/lib/notify";
+import { getAccountingTaxSettings, isMissingMigration013Error, issueSequentialDocumentNumber } from "@/lib/accounting-server";
+import {
+  calculateOrderVatSummary,
+  checkHighValueOrderPolicy,
+  validateVnTaxCode,
+} from "@/lib/tax-documents";
 
 const orderItemSchema = z.object({
   id: z.number().int().positive(),
@@ -40,6 +46,12 @@ function generateUnpredictableOrderCode(): string {
 }
 
 function mapRpcError(message: string): { status: number; userMessage: string } {
+  if (message.includes("PENDING_LIMIT_PHONE")) {
+    return { status: 429, userMessage: message.replace(/^.*PENDING_LIMIT_PHONE:\s*/, "") };
+  }
+  if (message.includes("PENDING_LIMIT_IP")) {
+    return { status: 429, userMessage: message.replace(/^.*PENDING_LIMIT_IP:\s*/, "") };
+  }
   if (message.includes("OUT_OF_STOCK")) {
     return { status: 409, userMessage: message.replace(/^.*OUT_OF_STOCK:\s*/, "") };
   }
@@ -92,6 +104,13 @@ export async function POST(request: Request) {
       );
     }
 
+    if (parsed.data.taxCode && !validateVnTaxCode(parsed.data.taxCode)) {
+      return NextResponse.json(
+        { success: false, error: "Mã số thuế chưa đúng định dạng Việt Nam (10 số hoặc 10-3 số)." },
+        { status: 400 }
+      );
+    }
+
     const supabaseAdmin = getSupabaseAdminClient();
     if (!supabaseAdmin) {
       return NextResponse.json(
@@ -110,9 +129,86 @@ export async function POST(request: Request) {
       quantity,
     }));
 
-    const orderCode = generateUnpredictableOrderCode();
+    const { settings: taxSettings } = await getAccountingTaxSettings(supabaseAdmin);
 
-    const { data, error } = await supabaseAdmin.rpc("create_order_atomic", {
+    // Pre-fetch product prices & optional vat_rate_pct for VAT calculation and >= threshold check
+    const productIds = rpcItems.map((i) => i.product_id);
+    let prodRows: Array<{
+      id: number;
+      price_vnd: number | null;
+      is_contact_price: boolean | null;
+      vat_rate_pct: number | null;
+    }> = [];
+
+    const prodLookupRes = await supabaseAdmin
+      .from("products")
+      .select("id, price_vnd, is_contact_price, vat_rate_pct")
+      .in("id", productIds);
+
+    if (prodLookupRes.error && isMissingMigration013Error(prodLookupRes.error.message)) {
+      const retry = await supabaseAdmin
+        .from("products")
+        .select("id, price_vnd, is_contact_price")
+        .in("id", productIds);
+      prodRows = (retry.data || []).map((row) => ({ ...row, vat_rate_pct: null }));
+    } else {
+      prodRows = (prodLookupRes.data || []) as typeof prodRows;
+    }
+
+    const prodMap = new Map<number, { price_vnd: number; is_contact_price: boolean; vat_rate_pct: number | null }>();
+    for (const row of prodRows) {
+      prodMap.set(row.id, {
+        price_vnd: Number(row.price_vnd ?? 0),
+        is_contact_price: Boolean(row.is_contact_price),
+        vat_rate_pct: row.vat_rate_pct === null || row.vat_rate_pct === undefined ? null : Number(row.vat_rate_pct),
+      });
+    }
+
+    const canEstimateTotal =
+      rpcItems.length > 0 &&
+      rpcItems.every((i) => {
+        const p = prodMap.get(i.product_id);
+        return p && !p.is_contact_price && p.price_vnd > 0;
+      });
+
+    const vatLines = canEstimateTotal
+      ? rpcItems.map((i) => {
+          const p = prodMap.get(i.product_id)!;
+          return {
+            baseTotalVnd: p.price_vnd * i.quantity,
+            productVatRatePct: p.vat_rate_pct,
+          };
+        })
+      : [];
+
+    const preVatSummary = canEstimateTotal
+      ? calculateOrderVatSummary(vatLines, taxSettings)
+      : null;
+
+    if (preVatSummary) {
+      const highValueCheck = checkHighValueOrderPolicy({
+        totalVnd: preVatSummary.totalVnd,
+        companyName: parsed.data.companyName,
+        taxCode: parsed.data.taxCode,
+        settings: taxSettings,
+      });
+      if (highValueCheck.missingFields.length > 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `Đơn hàng từ ${taxSettings.highValueThresholdVnd.toLocaleString("vi-VN")} đ cần bổ sung ${highValueCheck.missingFields.join(" và ")} để đối soát hóa đơn.`,
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    const orderCode = generateUnpredictableOrderCode();
+    const clientIpHash = ip && ip !== "unknown"
+      ? createHash("sha256").update(`nat-order-ip:${ip}`).digest("hex")
+      : null;
+
+    const baseArgs = {
       p_idempotency_key: parsed.data.idempotencyKey,
       p_order_code: orderCode,
       p_customer_name: parsed.data.customerName,
@@ -123,7 +219,19 @@ export async function POST(request: Request) {
       p_tax_code: parsed.data.taxCode || "",
       p_note: parsed.data.note || "",
       p_items: rpcItems,
+    };
+
+    let { data, error } = await supabaseAdmin.rpc("create_order_atomic_v2", {
+      ...baseArgs,
+      p_client_ip_hash: clientIpHash,
     });
+
+    // Safe fallback if migration 005 has not been applied on the database yet
+    if (error?.message?.includes("create_order_atomic_v2")) {
+      const retry = await supabaseAdmin.rpc("create_order_atomic", baseArgs);
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error || !data) {
       const mapped = mapRpcError(error?.message || "");
@@ -139,15 +247,70 @@ export async function POST(request: Request) {
       transfer_content: string;
       total_amount: number;
       status: string;
+      expires_at?: string | null;
     };
 
+    let documentNo: string | null = null;
+    const rpcTotal = Number(result.total_amount);
+    const vatSummary =
+      preVatSummary ??
+      calculateOrderVatSummary([{ baseTotalVnd: rpcTotal }], taxSettings);
+    let finalTotalVnd = rpcTotal;
+    let finalSubtotalVnd = vatSummary.subtotalVnd;
+    let finalVatAmountVnd = vatSummary.vatAmountVnd;
+    let finalVatRatePct = vatSummary.vatRatePct;
+    let finalPriceIncludesVat = vatSummary.priceIncludesVat;
+
     if (!result.duplicate) {
+      documentNo = await issueSequentialDocumentNumber(supabaseAdmin, "order", taxSettings);
+      if (!taxSettings.priceIncludesVat && vatSummary.totalVnd > rpcTotal) {
+        finalTotalVnd = vatSummary.totalVnd;
+      }
+
+      const updatePayload: Record<string, unknown> = {
+        subtotal_vnd: finalSubtotalVnd,
+        vat_amount_vnd: finalVatAmountVnd,
+        vat_rate_pct: finalVatRatePct,
+        price_includes_vat: finalPriceIncludesVat,
+      };
+      if (documentNo) {
+        updatePayload.document_no = documentNo;
+      }
+      if (finalTotalVnd !== rpcTotal) {
+        updatePayload.total_vnd = finalTotalVnd;
+      }
+
+      // Best-effort snapshot: gracefully skip if migration 013 hasn't been applied yet
+      await supabaseAdmin
+        .from("orders")
+        .update(updatePayload)
+        .eq("order_code", result.order_code);
+
       await notifyNewOrder({
         orderCode: result.order_code,
-        totalAmount: Number(result.total_amount),
+        totalAmount: finalTotalVnd,
         itemCount: rpcItems.length,
         hasCompanyInvoice: Boolean(parsed.data.companyName),
       });
+    } else {
+      const { data: existingOrder } = await supabaseAdmin
+        .from("orders")
+        .select("document_no, subtotal_vnd, vat_amount_vnd, vat_rate_pct, price_includes_vat, total_vnd")
+        .eq("order_code", result.order_code)
+        .maybeSingle();
+
+      if (existingOrder) {
+        documentNo = existingOrder.document_no ?? null;
+        if (typeof existingOrder.total_vnd === "number") finalTotalVnd = existingOrder.total_vnd;
+        if (typeof existingOrder.subtotal_vnd === "number") finalSubtotalVnd = existingOrder.subtotal_vnd;
+        if (typeof existingOrder.vat_amount_vnd === "number") finalVatAmountVnd = existingOrder.vat_amount_vnd;
+        if (typeof existingOrder.vat_rate_pct === "number") {
+          finalVatRatePct = existingOrder.vat_rate_pct as 0 | 8 | 10;
+        }
+        if (typeof existingOrder.price_includes_vat === "boolean") {
+          finalPriceIncludesVat = existingOrder.price_includes_vat;
+        }
+      }
     }
 
     return NextResponse.json(
@@ -155,9 +318,15 @@ export async function POST(request: Request) {
         success: true,
         duplicate: Boolean(result.duplicate),
         orderCode: result.order_code,
+        documentNo,
         transferContent: result.transfer_content,
-        totalAmount: Number(result.total_amount),
+        totalAmount: finalTotalVnd,
+        subtotalVnd: finalSubtotalVnd,
+        vatAmountVnd: finalVatAmountVnd,
+        vatRatePct: finalVatRatePct,
+        priceIncludesVat: finalPriceIncludesVat,
         status: result.status,
+        expiresAt: result.expires_at ?? null,
       },
       { status: result.duplicate ? 200 : 201 }
     );

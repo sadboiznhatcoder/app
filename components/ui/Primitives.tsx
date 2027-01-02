@@ -1,4 +1,5 @@
 import React from "react";
+import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/format";
 
 export type ButtonVariant = "primary" | "buy" | "secondary" | "ghost" | "danger";
@@ -6,12 +7,18 @@ export type ButtonVariant = "primary" | "buy" | "secondary" | "ghost" | "danger"
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
   size?: "md" | "lg";
+  loading?: boolean;
+  loadingText?: string;
 }
 
 export function Button({
   variant = "primary",
   size = "md",
+  loading = false,
+  loadingText,
+  disabled,
   className,
+  children,
   ...props
 }: ButtonProps) {
   const base =
@@ -28,7 +35,17 @@ export function Button({
     danger: "bg-[#B42318] text-white hover:bg-[#912018]",
   };
 
-  return <button className={cn(base, sizes[size], variants[variant], className)} {...props} />;
+  return (
+    <button
+      className={cn(base, sizes[size], variants[variant], className)}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
+      {...props}
+    >
+      {loading && <Loader2 size={16} className="animate-spin shrink-0" aria-hidden="true" />}
+      {loading && loadingText ? loadingText : children}
+    </button>
+  );
 }
 
 interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {

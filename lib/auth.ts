@@ -3,6 +3,11 @@ import { NextResponse } from "next/server";
 import { redirect } from "next/navigation";
 import { getSupabaseAdminClient, getSupabaseServerClient } from "./supabase/server";
 import type { AdminUser } from "./types";
+import {
+  hasPermission,
+  normalizeAdminRole,
+  type AdminPermission,
+} from "./rbac";
 
 /**
  * Verifies the current request has a valid Supabase Auth user AND an active row
@@ -30,10 +35,13 @@ export async function getAuthenticatedAdmin(): Promise<AdminUser | null> {
 
   if (adminError || !adminRow) return null;
 
+  const role = normalizeAdminRole(adminRow.role);
+  if (!role) return null;
+
   return {
     userId: adminRow.user_id,
     email: adminRow.email,
-    role: adminRow.role === "owner" ? "owner" : "admin",
+    role,
   };
 }
 
@@ -49,9 +57,24 @@ export async function requireAdminPage(): Promise<AdminUser> {
 }
 
 /**
+ * Server Component guard requiring a specific RBAC permission.
+ */
+export async function requireAdminPagePermission(
+  permission: AdminPermission
+): Promise<AdminUser> {
+  const admin = await requireAdminPage();
+  if (!hasPermission(admin.role, permission)) {
+    redirect("/admin/dashboard?denied=1");
+  }
+  return admin;
+}
+
+/**
  * Route Handler guard: returns { admin } or a 401/403 JSON NextResponse.
  */
-export async function requireAdminApi(): Promise<
+export async function requireAdminApi(
+  permission?: AdminPermission
+): Promise<
   { admin: AdminUser; response: null } | { admin: null; response: NextResponse }
 > {
   const supabase = await getSupabaseServerClient();
@@ -98,12 +121,35 @@ export async function requireAdminApi(): Promise<
     };
   }
 
+  const role = normalizeAdminRole(adminRow.role);
+  if (!role) {
+    return {
+      admin: null,
+      response: NextResponse.json(
+        { success: false, error: "Vai trò tài khoản chưa hợp lệ." },
+        { status: 403 }
+      ),
+    };
+  }
+
+  const admin: AdminUser = {
+    userId: adminRow.user_id,
+    email: adminRow.email,
+    role,
+  };
+
+  if (permission && !hasPermission(admin.role, permission)) {
+    return {
+      admin: null,
+      response: NextResponse.json(
+        { success: false, error: "Vai trò của bạn không có quyền thực hiện thao tác này." },
+        { status: 403 }
+      ),
+    };
+  }
+
   return {
-    admin: {
-      userId: adminRow.user_id,
-      email: adminRow.email,
-      role: adminRow.role === "owner" ? "owner" : "admin",
-    },
+    admin,
     response: null,
   };
 }

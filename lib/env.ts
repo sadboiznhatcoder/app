@@ -14,6 +14,8 @@ export const serverEnvSchema = z.object({
   RESEND_API_KEY: z.string().min(1).optional(),
   RESEND_FROM_EMAIL: z.string().email().optional(),
   RESEND_TO_EMAIL: z.string().email().optional(),
+  EINVOICE_PROVIDER_WEBHOOK_URL: z.string().url().optional(),
+  EINVOICE_PROVIDER_API_KEY: z.string().min(1).optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

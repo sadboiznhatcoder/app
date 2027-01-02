@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SITE_CONFIG } from "@/lib/site-config";
+import { buildPageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Chính sách vận chuyển",
   description: `Thông tin giao nhận và vận chuyển linh kiện, máy CNC tại ${SITE_CONFIG.brandName}.`,
-  alternates: { canonical: `${SITE_CONFIG.siteUrl}/chinh-sach/van-chuyen` },
-};
+  pathname: "/chinh-sach/van-chuyen",
+});
 
 export default function VanChuyenPolicyPage() {
   return (

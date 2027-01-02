@@ -1,15 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CheckCircle2 } from "lucide-react";
-import { SITE_CONFIG } from "@/lib/site-config";
+import { buildPageMetadata } from "@/lib/seo";
 import { QuoteForm } from "@/components/forms/QuoteForm";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Bảo dưỡng máy CNC định kỳ",
   description:
     "Dịch vụ bảo trì, kiểm tra độ chính xác hình học, vệ sinh tủ điện, thay dầu bôi trơn và phòng ngừa sự cố cho máy CNC.",
-  alternates: { canonical: `${SITE_CONFIG.siteUrl}/bao-duong` },
-};
+  pathname: "/bao-duong",
+});
 
 const CHECKLIST = [
   "Kiểm tra hệ thống bôi trơn, bơm dầu và đường ống dẫn dầu trục X/Y/Z",

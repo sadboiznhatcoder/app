@@ -5,9 +5,13 @@ import { getPublicProductBySlug, getRelatedProducts } from "@/lib/catalog";
 import { SITE_CONFIG } from "@/lib/site-config";
 import { formatProductPrice, getPurchasablePriceVnd } from "@/lib/format";
 import { safeJsonLd } from "@/lib/sanitize";
+import { buildBreadcrumbSchema, buildPageMetadata, stripHtmlForMeta } from "@/lib/seo";
 import { SpecTitleBlock } from "@/components/ui/SpecTitleBlock";
 import { ProductCard } from "@/components/ui/ProductCard";
 import { ProductGallery, ProductPurchaseBox } from "@/components/catalog/ProductPurchaseBox";
+import { ProductListActions, RecentlyViewedTracker } from "@/components/catalog/ProductListActions";
+import { MobileProductActionBar } from "@/components/catalog/MobileProductActionBar";
+import { RecentlyViewedStrip } from "@/components/catalog/RecentlyViewedStrip";
 
 export const revalidate = 300;
 
@@ -23,22 +27,15 @@ export async function generateMetadata({
   }
 
   const description =
-    product.description.slice(0, 155) ||
+    stripHtmlForMeta(product.description, 155) ||
     `${product.name} - ${formatProductPrice(product)} tại ${SITE_CONFIG.brandName}.`;
-  const canonicalUrl = `${SITE_CONFIG.siteUrl}/san-pham/${product.slug}`;
 
-  return {
+  return buildPageMetadata({
     title: product.name,
     description,
-    alternates: { canonical: canonicalUrl },
-    openGraph: {
-      title: `${product.name} | ${SITE_CONFIG.brandName}`,
-      description,
-      url: canonicalUrl,
-      type: "website",
-      images: product.images[0] ? [{ url: product.images[0], alt: product.name }] : undefined,
-    },
-  };
+    pathname: `/san-pham/${product.slug}`,
+    image: product.images[0] || null,
+  });
 }
 
 export default async function ProductDetailPage({
@@ -62,7 +59,7 @@ export default async function ProductDetailPage({
     "@context": "https://schema.org",
     "@type": "Product",
     name: product.name,
-    description: product.description || product.name,
+    description: stripHtmlForMeta(product.description, 300) || product.name,
     sku: product.sku || undefined,
     image: product.images.length > 0 ? product.images : undefined,
     url: `${SITE_CONFIG.siteUrl}/san-pham/${product.slug}`,
@@ -86,18 +83,15 @@ export default async function ProductDetailPage({
       : {}),
   };
 
-  const breadcrumbSchema = {
-    "@context": "https://schema.org",
-    "@type": "BreadcrumbList",
-    itemListElement: [
-      { "@type": "ListItem", position: 1, name: "Trang chủ", item: SITE_CONFIG.siteUrl },
-      { "@type": "ListItem", position: 2, name: categoryLabel, item: `${SITE_CONFIG.siteUrl}${categoryHref}` },
-      { "@type": "ListItem", position: 3, name: product.name, item: `${SITE_CONFIG.siteUrl}/san-pham/${product.slug}` },
-    ],
-  };
+  const breadcrumbSchema = buildBreadcrumbSchema([
+    { name: "Trang chủ", pathname: "/" },
+    { name: categoryLabel, pathname: categoryHref },
+    { name: product.name, pathname: `/san-pham/${product.slug}` },
+  ]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-10">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:py-10 pb-24 lg:pb-10 space-y-10">
+      <RecentlyViewedTracker product={product} />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: safeJsonLd(productSchema) }}
@@ -139,6 +133,7 @@ export default async function ProductDetailPage({
           </div>
 
           <ProductPurchaseBox product={product} />
+          <ProductListActions product={product} />
 
           <div className="space-y-2">
             <h2 className="text-base font-bold text-[#14181D]">Thông số kỹ thuật</h2>
@@ -176,6 +171,9 @@ export default async function ProductDetailPage({
           </div>
         </section>
       )}
+
+      <RecentlyViewedStrip currentProductId={product.id} />
+      <MobileProductActionBar product={product} />
     </div>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 export interface CartItem {
   id: number;
@@ -23,6 +23,8 @@ interface CartContextValue {
   getTotal: () => number;
   totalItems: number;
   toastText: string | null;
+  canUndo: boolean;
+  undoLastAction: () => void;
   dismissToast: () => void;
 }
 
@@ -78,13 +80,18 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [isHydrated, setIsHydrated] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
+  const [undoSnapshot, setUndoSnapshot] = useState<CartItem[] | null>(null);
+  const itemsRef = useRef<CartItem[]>([]);
 
   useEffect(() => {
-    setItems(readStoredCart());
+    const stored = readStoredCart();
+    itemsRef.current = stored;
+    setItems(stored);
     setIsHydrated(true);
   }, []);
 
   useEffect(() => {
+    itemsRef.current = items;
     if (isHydrated) {
       writeStoredCart(items);
     }
@@ -92,45 +99,74 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     if (!toastText) return;
-    const t = setTimeout(() => setToastText(null), 2600);
+    const t = setTimeout(() => {
+      setToastText(null);
+      setUndoSnapshot(null);
+    }, 4500);
     return () => clearTimeout(t);
   }, [toastText]);
+
+  const dismissToast = useCallback(() => {
+    setToastText(null);
+    setUndoSnapshot(null);
+  }, []);
 
   const addItem = useCallback((incoming: Omit<CartItem, "quantity">, qty = 1) => {
     if (!Number.isFinite(incoming.priceVnd) || incoming.priceVnd <= 0) return;
     const addQty = Math.max(1, Math.trunc(qty));
-    setItems((prev) => {
-      const existing = prev.find((i) => i.id === incoming.id);
-      if (existing) {
-        const cap = incoming.maxStock && incoming.maxStock > 0 ? incoming.maxStock : 999;
-        const nextQty = Math.min(cap, existing.quantity + addQty);
-        return prev.map((i) => (i.id === incoming.id ? { ...i, quantity: nextQty } : i));
-      }
-      return [...prev, { ...incoming, quantity: addQty }];
-    });
+    const prev = itemsRef.current;
+    const existing = prev.find((i) => i.id === incoming.id);
+    const next = existing
+      ? prev.map((i) => {
+          if (i.id !== incoming.id) return i;
+          const cap = incoming.maxStock && incoming.maxStock > 0 ? incoming.maxStock : 999;
+          return { ...i, quantity: Math.min(cap, i.quantity + addQty) };
+        })
+      : [...prev, { ...incoming, quantity: addQty }];
+
+    setUndoSnapshot(prev.map((i) => ({ ...i })));
+    itemsRef.current = next;
+    setItems(next);
     setToastText(`Đã thêm "${incoming.name}" vào giỏ hàng`);
   }, []);
 
   const removeItem = useCallback((id: number) => {
-    setItems((prev) => prev.filter((i) => i.id !== id));
+    const prev = itemsRef.current;
+    const removed = prev.find((i) => i.id === id);
+    if (!removed) return;
+    const next = prev.filter((i) => i.id !== id);
+    setUndoSnapshot(prev.map((i) => ({ ...i })));
+    itemsRef.current = next;
+    setItems(next);
+    setToastText(`Đã xóa "${removed.name}" khỏi giỏ hàng`);
   }, []);
+
+  const undoLastAction = useCallback(() => {
+    if (!undoSnapshot) return;
+    itemsRef.current = undoSnapshot;
+    setItems(undoSnapshot);
+    setUndoSnapshot(null);
+    setToastText("Đã hoàn tác thao tác giỏ hàng");
+  }, [undoSnapshot]);
 
   const updateQuantity = useCallback((id: number, quantity: number) => {
     if (quantity <= 0) {
-      setItems((prev) => prev.filter((i) => i.id !== id));
+      removeItem(id);
       return;
     }
-    setItems((prev) =>
-      prev.map((i) => {
-        if (i.id !== id) return i;
-        const cap = i.maxStock && i.maxStock > 0 ? i.maxStock : 999;
-        return { ...i, quantity: Math.min(cap, Math.max(1, Math.trunc(quantity))) };
-      })
-    );
-  }, []);
+    const next = itemsRef.current.map((i) => {
+      if (i.id !== id) return i;
+      const cap = i.maxStock && i.maxStock > 0 ? i.maxStock : 999;
+      return { ...i, quantity: Math.min(cap, Math.max(1, Math.trunc(quantity))) };
+    });
+    itemsRef.current = next;
+    setItems(next);
+  }, [removeItem]);
 
   const clearCart = useCallback(() => {
+    itemsRef.current = [];
     setItems([]);
+    setUndoSnapshot(null);
     if (typeof window !== "undefined") {
       try {
         localStorage.removeItem(CART_KEY);
@@ -159,24 +195,37 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         getTotal,
         totalItems,
         toastText,
-        dismissToast: () => setToastText(null),
+        canUndo: Boolean(undoSnapshot),
+        undoLastAction,
+        dismissToast,
       }}
     >
       {children}
       {toastText && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 bg-[#14181D] text-white text-sm px-4 py-3 rounded-lg shadow-lg border border-white/10 max-w-[92vw] flex items-center gap-3"
-        >
-          <span className="truncate">{toastText}</span>
-          <button
-            type="button"
-            onClick={() => setToastText(null)}
-            className="text-xs text-[#F2A900] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+        <div className="fixed bottom-20 md:bottom-6 inset-x-0 z-50 px-4 flex justify-center pointer-events-none">
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-auto ui-toast-enter bg-[#14181D] text-white text-sm px-4 py-2.5 rounded-lg shadow-lg border border-white/10 max-w-[92vw] flex items-center gap-3"
           >
-            Đóng
-          </button>
+            <span className="truncate">{toastText}</span>
+            {undoSnapshot && (
+              <button
+                type="button"
+                onClick={undoLastAction}
+                className="min-h-[36px] px-2.5 text-xs font-semibold text-[#14181D] bg-[#F2A900] hover:bg-[#D99700] rounded whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150"
+              >
+                Hoàn tác
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={dismissToast}
+              className="min-h-[36px] px-1.5 text-xs text-white/80 hover:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150"
+            >
+              Đóng
+            </button>
+          </div>
         </div>
       )}
     </CartContext.Provider>

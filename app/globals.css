@@ -11,6 +11,10 @@
   --primary-hover: #083B67;
   --buy: #F2A900;
   --buy-hover: #D99700;
+  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur-ui: 200ms;
+  --dur-panel: 240ms;
 }
 
 @layer base {
@@ -43,10 +47,93 @@
   border-bottom: 1px solid var(--border-strong);
 }
 
+/* Embedded article images: reserve aspect ratio when dimensions are absent to prevent CLS */
+.article-content img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+  border-radius: 0.375rem;
+  background-color: #EFF2F6;
+  border: 1px solid var(--border);
+}
+
+.article-content img:not([width][height]) {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: contain;
+}
+
+/* CSS-only UI motion (transform & opacity only, 150–250 ms) */
+@keyframes ui-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-drawer-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.ui-toast-enter {
+  animation: ui-toast-in var(--dur-ui) var(--ease-ui) both;
+}
+
+.ui-panel-enter {
+  animation: ui-panel-in var(--dur-ui) var(--ease-ui) both;
+}
+
+.ui-drawer-enter {
+  animation: ui-drawer-in-right var(--dur-panel) var(--ease-ui) both;
+}
+
+/* Progressive View Transitions (ignored cleanly by unsupported browsers) */
+@view-transition {
+  navigation: auto;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: var(--ease-ui);
+}
+
 /* Subtle CSS-only transitions respecting prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+
+  @view-transition {
+    navigation: none;
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.01ms !important;
   }
 
   *,
@@ -55,5 +142,32 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+}
+
+/* Print-only layout for accounting vouchers */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+
+  .printable-voucher-area,
+  .printable-voucher-area * {
+    visibility: visible;
+  }
+
+  .printable-voucher-area {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    padding: 16px;
+    background: #FFFFFF !important;
+    color: #14181D !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .no-print {
+    display: none !important;
   }
 }

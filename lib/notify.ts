@@ -14,6 +14,22 @@ interface QuoteNotifyPayload {
   serviceType: string;
 }
 
+export function getNotificationIntegrationStatus(): {
+  resendConfigured: boolean;
+  telegramConfigured: boolean;
+} {
+  return {
+    resendConfigured: Boolean(
+      getEnv("RESEND_API_KEY") &&
+        getEnv("RESEND_FROM_EMAIL") &&
+        getEnv("RESEND_TO_EMAIL")
+    ),
+    telegramConfigured: Boolean(
+      getEnv("TELEGRAM_BOT_TOKEN") && getEnv("TELEGRAM_CHAT_ID")
+    ),
+  };
+}
+
 async function sendTelegramMessage(text: string): Promise<void> {
   const token = getEnv("TELEGRAM_BOT_TOKEN");
   const chatId = getEnv("TELEGRAM_CHAT_ID");

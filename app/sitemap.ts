@@ -2,6 +2,8 @@ import type { MetadataRoute } from "next";
 import { getAllPublicSlugsForSitemap } from "@/lib/catalog";
 import { SITE_CONFIG } from "@/lib/site-config";
 
+export const revalidate = 300;
+
 const localServiceSlugs = [
   "sua-may-cnc-tay-ninh",
   "sua-may-cnc-tphcm",
@@ -23,12 +25,12 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${baseUrl}/bao-duong`, lastModified: now, changeFrequency: "weekly", priority: 0.8 },
     { url: `${baseUrl}/bao-gia`, lastModified: now, changeFrequency: "monthly", priority: 0.8 },
     { url: `${baseUrl}/kien-thuc`, lastModified: now, changeFrequency: "daily", priority: 0.8 },
-    { url: `${baseUrl}/tra-cuu-don`, lastModified: now, changeFrequency: "monthly", priority: 0.5 },
     { url: `${baseUrl}/gioi-thieu`, lastModified: now, changeFrequency: "monthly", priority: 0.6 },
     { url: `${baseUrl}/lien-he`, lastModified: now, changeFrequency: "monthly", priority: 0.6 },
     { url: `${baseUrl}/chinh-sach/bao-hanh`, lastModified: now, changeFrequency: "yearly", priority: 0.4 },
     { url: `${baseUrl}/chinh-sach/doi-tra`, lastModified: now, changeFrequency: "yearly", priority: 0.4 },
     { url: `${baseUrl}/chinh-sach/van-chuyen`, lastModified: now, changeFrequency: "yearly", priority: 0.4 },
+    { url: `${baseUrl}/chinh-sach/dieu-khoan`, lastModified: now, changeFrequency: "yearly", priority: 0.4 },
     { url: `${baseUrl}/chinh-sach/quyen-rieng-tu`, lastModified: now, changeFrequency: "yearly", priority: 0.3 },
   ];
 

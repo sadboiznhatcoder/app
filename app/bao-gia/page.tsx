@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
 import { Phone, MessageCircle } from "lucide-react";
 import { SITE_CONFIG } from "@/lib/site-config";
+import { buildPageMetadata } from "@/lib/seo";
 import { QuoteForm } from "@/components/forms/QuoteForm";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Yêu cầu báo giá",
   description:
     "Gửi yêu cầu báo giá sửa chữa máy CNC, bảo dưỡng định kỳ, gia công cơ khí hoặc linh kiện tự động hóa tại N.A.T Automation.",
-  alternates: { canonical: `${SITE_CONFIG.siteUrl}/bao-gia` },
-};
+  pathname: "/bao-gia",
+});
 
 export default async function BaoGiaPage({
   searchParams,

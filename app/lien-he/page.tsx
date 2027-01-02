@@ -2,13 +2,14 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { MapPin, Phone, Mail, Clock, MessageCircle, ExternalLink } from "lucide-react";
 import { SITE_CONFIG } from "@/lib/site-config";
+import { buildPageMetadata } from "@/lib/seo";
 import { QuoteForm } from "@/components/forms/QuoteForm";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Liên hệ",
   description: `Liên hệ ${SITE_CONFIG.companyName}: ${SITE_CONFIG.phoneDisplay}, địa chỉ ${SITE_CONFIG.address}.`,
-  alternates: { canonical: `${SITE_CONFIG.siteUrl}/lien-he` },
-};
+  pathname: "/lien-he",
+});
 
 export default function LienHePage() {
   return (

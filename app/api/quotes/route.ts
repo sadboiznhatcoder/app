@@ -8,6 +8,7 @@ import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 import { normalizePhone, VN_PHONE_REGEX } from "@/lib/format";
 import { notifyNewQuote } from "@/lib/notify";
 import { isSafeUrl } from "@/lib/sanitize";
+import { getAccountingTaxSettings, issueSequentialDocumentNumber } from "@/lib/accounting-server";
 
 const quoteSchema = z.object({
   customerName: z.string().trim().min(2, "Vui lòng nhập họ tên hoặc tên xưởng").max(120),
@@ -82,6 +83,9 @@ export async function POST(request: Request) {
       );
     }
 
+    const { settings: taxSettings } = await getAccountingTaxSettings(supabaseAdmin);
+    const documentNo = await issueSequentialDocumentNumber(supabaseAdmin, "quote", taxSettings);
+
     const requestCode = generateRequestCode(parsed.data.serviceType);
     const basePayload = {
       request_code: requestCode,
@@ -95,15 +99,22 @@ export async function POST(request: Request) {
       status: "new",
     };
 
-    const fullPayload = {
+    const payloadWithM012 = {
       ...basePayload,
       area: parsed.data.area || null,
       controller: parsed.data.controller || null,
       alarm_code: parsed.data.alarmCode || null,
       images: parsed.data.images,
     };
+    const fullPayload = documentNo
+      ? { ...payloadWithM012, document_no: documentNo }
+      : payloadWithM012;
 
     let { error } = await supabaseAdmin.from("quote_requests").insert(fullPayload);
+    if (error?.message?.includes("document_no")) {
+      const retryNoDoc = await supabaseAdmin.from("quote_requests").insert(payloadWithM012);
+      error = retryNoDoc.error;
+    }
     // Safe fallback if optional columns haven't been migrated yet
     if (error?.message?.includes("column")) {
       const retry = await supabaseAdmin.from("quote_requests").insert(basePayload);
@@ -119,7 +130,7 @@ export async function POST(request: Request) {
 
     await notifyNewQuote({ requestCode, serviceType: parsed.data.serviceType });
 
-    return NextResponse.json({ success: true, requestCode }, { status: 201 });
+    return NextResponse.json({ success: true, requestCode, documentNo }, { status: 201 });
   } catch {
     return NextResponse.json(
       { success: false, error: "Có lỗi xảy ra. Vui lòng thử lại sau." },

@@ -6,6 +6,15 @@ import { z } from "zod";
 import { isSameOriginRequest, requireAdminApi } from "@/lib/auth";
 import { getSupabaseAdminClient } from "@/lib/supabase/server";
 import { slugify } from "@/lib/format";
+import { getCategoryMutationTags, invalidateCacheTags } from "@/lib/cache-tags";
+import { recordAdminAudit } from "@/lib/audit-log";
+
+function revalidateCategoryPaths() {
+  revalidatePath("/");
+  revalidatePath("/mua-ban");
+  revalidatePath("/linh-kien");
+  invalidateCacheTags(getCategoryMutationTags());
+}
 
 const categorySchema = z.object({
   id: z.string().uuid().optional(),
@@ -18,7 +27,7 @@ const categorySchema = z.object({
 });
 
 export async function GET() {
-  const { response } = await requireAdminApi();
+  const { response } = await requireAdminApi("categories:read");
   if (response) return response;
 
   const supabase = getSupabaseAdminClient();
@@ -43,8 +52,8 @@ export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) {
     return NextResponse.json({ success: false, error: "Yêu cầu không hợp lệ." }, { status: 403 });
   }
-  const { response } = await requireAdminApi();
-  if (response) return response;
+  const { admin, response } = await requireAdminApi("categories:write");
+  if (response || !admin) return response;
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -77,9 +86,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: false, error: "Không tạo được danh mục (slug có thể bị trùng)." }, { status: 409 });
   }
 
-  revalidatePath("/");
-  revalidatePath("/mua-ban");
-  revalidatePath("/linh-kien");
+  revalidateCategoryPaths();
+  await recordAdminAudit({
+    actor: admin,
+    action: "category.create",
+    entityType: "category",
+    entityId: String(data?.id ?? ""),
+    after: { name: data?.name, slug: data?.slug, parent_group: data?.parent_group },
+  });
   return NextResponse.json({ success: true, item: data }, { status: 201 });
 }
 
@@ -87,8 +101,8 @@ export async function PATCH(request: Request) {
   if (!isSameOriginRequest(request)) {
     return NextResponse.json({ success: false, error: "Yêu cầu không hợp lệ." }, { status: 403 });
   }
-  const { response } = await requireAdminApi();
-  if (response) return response;
+  const { admin, response } = await requireAdminApi("categories:write");
+  if (response || !admin) return response;
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -124,9 +138,14 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ success: false, error: "Không cập nhật được danh mục." }, { status: 500 });
   }
 
-  revalidatePath("/");
-  revalidatePath("/mua-ban");
-  revalidatePath("/linh-kien");
+  revalidateCategoryPaths();
+  await recordAdminAudit({
+    actor: admin,
+    action: "category.update",
+    entityType: "category",
+    entityId: String(data?.id ?? v.id),
+    after: { name: data?.name, slug: data?.slug, parent_group: data?.parent_group },
+  });
   return NextResponse.json({ success: true, item: data });
 }
 
@@ -134,8 +153,8 @@ export async function DELETE(request: Request) {
   if (!isSameOriginRequest(request)) {
     return NextResponse.json({ success: false, error: "Yêu cầu không hợp lệ." }, { status: 403 });
   }
-  const { response } = await requireAdminApi();
-  if (response) return response;
+  const { admin, response } = await requireAdminApi("categories:write");
+  if (response || !admin) return response;
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -152,8 +171,12 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ success: false, error: "Không xóa được danh mục." }, { status: 500 });
   }
 
-  revalidatePath("/");
-  revalidatePath("/mua-ban");
-  revalidatePath("/linh-kien");
+  revalidateCategoryPaths();
+  await recordAdminAudit({
+    actor: admin,
+    action: "category.delete",
+    entityType: "category",
+    entityId: String(id),
+  });
   return NextResponse.json({ success: true });
 }

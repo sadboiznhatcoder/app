@@ -11,7 +11,7 @@ Trạng thái workspace: **Không phải git repository** (không có thư mục
 | `/` (`app/page.tsx`) | Client Component | Trang chủ, popup liên hệ sau 1s, ticker tỷ giá `CurrencyBar`, danh sách 6 bài viết | Tải chậm (client fetch, popup đột ngột, ticker API ngoài, ảnh `<img>` thô) |
 | `/mua-ban` (`app/mua-ban/page.tsx`) | Client Component | Danh sách máy CNC (`category = 'mua-ban'`), popup xem chi tiết | **Lỗi nghiêm trọng**: tự bật nút Sửa/Xóa ADMIN MODE nếu còn cookie `admin_session` |
 | `/linh-kien` (`app/linh-kien/page.tsx`) | Client Component | Danh sách linh kiện (`category = 'linh-kien'`), thêm giỏ hàng | **Lỗi nghiêm trọng**: tương tự `/mua-ban`, không phân trang/lọc/tìm kiếm |
-| `/sua-chua` (`app/sua-chua/page.tsx`) | Client Component | Form yêu cầu sửa chữa gửi Formspree (`https://formspree.io/f/mrekzrey`) | Chưa lưu DB `quote_requests`, chưa honeypot/rate limit |
+| `/sua-chua` (`app/sua-chua/page.tsx`) | Client Component | Form yêu cầu sửa chữa gửi Formspree (đã gỡ, `<FORM_ENDPOINT_DA_AN>`) | Chưa lưu DB `quote_requests`, chưa honeypot/rate limit |
 | `/bao-duong` (`app/bao-duong/page.tsx`) | Server Component | Trang dịch vụ bảo dưỡng máy CNC | Chạy tốt nhưng chưa đồng bộ design system |
 | `/dich-vu/[slug]` (`app/dich-vu/[slug]/page.tsx`) | Server Component (ISR) | 6 trang local SEO khu vực (Tây Ninh, TP.HCM, Bình Dương, Đồng Nai, Hà Nội, Long An) | Chạy tốt; cần giữ nguyên URL cũ |
 | `/kien-thuc` (`app/kien-thuc/page.tsx`) | Server Component (ISR) | Danh sách bài viết SEO | Không phân trang, dùng `<img>` thô |
@@ -23,7 +23,7 @@ Trạng thái workspace: **Không phải git repository** (không có thư mục
 ### Các API route
 | API | Phương thức | Vấn đề hiện tại |
 |---|---|---|
-| `/api/admin/login` | POST | So sánh mật khẩu hardcode fallback (`admin` / `66771508`), secret mặc định hardcode, cookie `SameSite=Strict` |
+| `/api/admin/login` | POST | So sánh mật khẩu hardcode fallback (`<MAT_KHAU_CU_DA_XOA>`), secret mặc định hardcode, cookie `SameSite=Strict` |
 | `/api/admin/logout` | POST | Chỉ xóa cookie custom |
 | `/api/admin/session` | GET | Xác minh HMAC cookie với fallback secret hardcode |
 | `/api/orders` | POST | **Nghiêm trọng**: tin tưởng `price` từ client để tính `totalAmount`, không kiểm tra tồn kho, không transaction, không idempotency key, rate limit chỉ trong RAM |
@@ -60,9 +60,9 @@ Trích xuất từ `app/thanh-toan/page.tsx`:
 
 ## 5. Biến môi trường & Khóa bí mật
 - **Trong code có giá trị mặc định nhạy cảm (PHẢI XOÁ & ĐỔI)**:
-  - `ADMIN_PASSWORD` fallback hardcode: `"66771508"` (`app/utils/env.ts`, `app/api/admin/login/route.ts`).
-  - `ADMIN_USERNAME` fallback hardcode: `"admin"`.
-  - `ADMIN_SESSION_SECRET` fallback hardcode: `"nat-automation-default-session-secret-key-32chars"` (`proxy.ts`, `/api/admin/login`, `/api/admin/session`).
+  - `ADMIN_PASSWORD` fallback hardcode: `<MAT_KHAU_CU_DA_XOA>` (`app/utils/env.ts`, `app/api/admin/login/route.ts`).
+  - `ADMIN_USERNAME` fallback hardcode: `<TEN_DANG_NHAP_CU_DA_XOA>`.
+  - `ADMIN_SESSION_SECRET` fallback hardcode: `<SESSION_SECRET_CU_DA_XOA>` (`proxy.ts`, `/api/admin/login`, `/api/admin/session`).
 - **Lịch sử git**: Chưa kiểm tra được (không có `.git` trong môi trường). Cần quét lại trên GitHub/máy cá nhân nếu repo từng commit `.env*` hoặc key.
 - **Biến môi trường cần có sau nâng cấp**: Xem `.env.example`.
 
@@ -71,7 +71,7 @@ Trích xuất từ `app/thanh-toan/page.tsx`:
 1. `supabase-master-setup.sql` đặt `FOR ALL USING (true)` trên `products`, `posts`, và `storage.objects` (`images`) → ai có anon key cũng sửa/xóa được sản phẩm, bài viết và ảnh.
 2. `orders-schema.sql` cho mọi `authenticated` đọc/cập nhật toàn bộ `orders`, và `anon` insert thẳng không qua server.
 3. `/api/orders` nhận `price` từ client để tính `totalAmount`, không kiểm tra tồn kho, không transaction, không idempotency key.
-4. Auth admin tự chế với mật khẩu mặc định `"66771508"`, secret mặc định hardcode, dashboard kiểm tra bằng `localStorage`.
+4. Auth admin tự chế với mật khẩu mặc định `<MAT_KHAU_CU_DA_XOA>`, secret mặc định hardcode, dashboard kiểm tra bằng `localStorage`.
 5. `app/admin/dashboard`, `/mua-ban`, `/linh-kien` thực hiện ghi/xóa Supabase trực tiếp từ client bằng anon key.
 
 ### Cao

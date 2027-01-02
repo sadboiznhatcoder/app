@@ -5,7 +5,7 @@ import { ProductCard } from "@/components/ui/ProductCard";
 import { EmptyState } from "@/components/ui/Primitives";
 import { CatalogControls, CatalogPagination } from "@/components/catalog/CatalogControls";
 
-export const dynamic = "force-dynamic";
+export const revalidate = 300;
 
 type SortOption = "newest" | "price-asc" | "price-desc" | "name-asc";
 

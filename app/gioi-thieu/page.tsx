@@ -2,12 +2,13 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import Image from "next/image";
 import { SITE_CONFIG } from "@/lib/site-config";
+import { buildPageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Giới thiệu",
   description: `Tìm hiểu về ${SITE_CONFIG.companyName} — đơn vị cung cấp máy CNC, linh kiện tự động hóa và dịch vụ kỹ thuật.`,
-  alternates: { canonical: `${SITE_CONFIG.siteUrl}/gioi-thieu` },
-};
+  pathname: "/gioi-thieu",
+});
 
 export default function GioiThieuPage() {
   return (

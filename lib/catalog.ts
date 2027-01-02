@@ -1,77 +1,20 @@
+import "server-only";
+import { unstable_cache } from "next/cache";
 import { getSupabasePublicClient } from "./supabase/server";
-import { removeVietnameseTones } from "./format";
-import type { Category, PaginatedResult, Post, PostSummary, Product, ProductSpec } from "./types";
-
-const PRODUCT_LIST_COLUMNS =
-  "id, name, slug, sku, category, category_id, description, specs, price_vnd, is_contact_price, price, quantity, images, is_published, is_featured, created_at, updated_at";
-
-const POST_SUMMARY_COLUMNS =
-  "id, title, slug, excerpt, meta_description, category, image, created_at";
-
-function normalizeSpecs(raw: unknown): ProductSpec[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((entry): entry is { label?: unknown; value?: unknown } => Boolean(entry) && typeof entry === "object")
-    .map((entry) => ({
-      label: String(entry.label ?? "").trim(),
-      value: String(entry.value ?? "").trim(),
-    }))
-    .filter((spec) => spec.label.length > 0 && spec.value.length > 0);
-}
-
-function normalizeProduct(row: Record<string, unknown>): Product {
-  const rawPriceVnd = row.price_vnd;
-  const legacyPrice = typeof row.price === "string" ? row.price : undefined;
-  let priceVnd: number | null = typeof rawPriceVnd === "number" ? rawPriceVnd : null;
-  let isContactPrice = Boolean(row.is_contact_price);
-
-  if (priceVnd === null && !isContactPrice && legacyPrice) {
-    if (/li[eê]n\s*h[eệ]/i.test(legacyPrice)) {
-      isContactPrice = true;
-    } else {
-      const digits = legacyPrice.replace(/[^\d]/g, "");
-      const num = Number(digits);
-      if (Number.isFinite(num) && num > 0) {
-        priceVnd = Math.round(num);
-      } else {
-        isContactPrice = true;
-      }
-    }
-  }
-
-  return {
-    id: Number(row.id),
-    name: String(row.name ?? ""),
-    slug: String(row.slug || `san-pham-${row.id}`),
-    sku: row.sku ? String(row.sku) : null,
-    category: String(row.category ?? "mua-ban"),
-    category_id: row.category_id ? String(row.category_id) : null,
-    description: String(row.description ?? ""),
-    specs: normalizeSpecs(row.specs),
-    price_vnd: priceVnd,
-    is_contact_price: isContactPrice,
-    price: legacyPrice,
-    quantity: Number.isFinite(Number(row.quantity)) ? Math.max(0, Number(row.quantity)) : 0,
-    images: Array.isArray(row.images) ? row.images.filter((i): i is string => typeof i === "string" && i.length > 0) : [],
-    is_published: row.is_published === undefined ? true : Boolean(row.is_published),
-    is_featured: Boolean(row.is_featured),
-    created_at: String(row.created_at ?? new Date().toISOString()),
-    updated_at: row.updated_at ? String(row.updated_at) : undefined,
-  };
-}
-
-export async function getPublicCategories(): Promise<Category[]> {
-  const supabase = getSupabasePublicClient();
-  if (!supabase) return [];
-  const { data, error } = await supabase
-    .from("categories")
-    .select("id, name, slug, parent_group, description, sort_order, is_active, created_at")
-    .eq("is_active", true)
-    .order("sort_order", { ascending: true })
-    .order("name", { ascending: true });
-  if (error || !data) return [];
-  return data as Category[];
-}
+import { CACHE_TAGS, CATALOG_CACHE_SECONDS } from "./cache-tags";
+import {
+  CATEGORY_LIST_COLUMNS,
+  POST_DETAIL_COLUMNS,
+  POST_SUMMARY_COLUMNS,
+  PRODUCT_CARD_COLUMNS,
+  PRODUCT_DETAIL_COLUMNS,
+  buildPaginatedResult,
+  normalizePagination,
+  normalizeProduct,
+  sanitizeSearchQuery,
+  tokenizeUnaccentSearch,
+} from "./catalog-query";
+import type { Category, PaginatedResult, Post, PostSummary, Product } from "./types";
 
 export interface ProductQueryOptions {
   group?: "mua-ban" | "linh-kien" | "all";
@@ -84,153 +27,194 @@ export interface ProductQueryOptions {
   featuredOnly?: boolean;
 }
 
-export async function getPublicProducts(
-  options: ProductQueryOptions = {}
+export interface PostQueryOptions {
+  search?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+const SITEMAP_BATCH_SIZE = 1000;
+const SITEMAP_MAX_BATCHES = 50;
+
+export const getPublicCategories = unstable_cache(
+  async (): Promise<Category[]> => {
+    const supabase = getSupabasePublicClient();
+    if (!supabase) return [];
+    const { data, error } = await supabase
+      .from("categories")
+      .select(CATEGORY_LIST_COLUMNS)
+      .eq("is_active", true)
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true });
+    if (error || !data) return [];
+    return data as Category[];
+  },
+  ["public-categories"],
+  { tags: [CACHE_TAGS.categories], revalidate: CATALOG_CACHE_SECONDS }
+);
+
+async function fetchPublicProductsUncached(
+  options: ProductQueryOptions
 ): Promise<PaginatedResult<Product>> {
-  const page = Math.max(1, options.page ?? 1);
-  const pageSize = Math.min(48, Math.max(1, options.pageSize ?? 12));
-  const empty: PaginatedResult<Product> = { items: [], total: 0, page, pageSize, totalPages: 1 };
+  const { page, pageSize, from, to } = normalizePagination(options.page, options.pageSize, 12, 48);
+  const empty = buildPaginatedResult<Product>([], 0, page, pageSize);
 
   const supabase = getSupabasePublicClient();
   if (!supabase) return empty;
 
-  let query = supabase
-    .from("products")
-    .select(PRODUCT_LIST_COLUMNS)
-    .eq("is_published", true);
-
-  if (options.group && options.group !== "all") {
-    query = query.eq("category", options.group);
-  }
-  if (options.featuredOnly) {
-    query = query.eq("is_featured", true);
-  }
-  if (options.inStockOnly) {
-    query = query.gt("quantity", 0);
+  let categoryIdFilter: string | null = null;
+  if (options.categorySlug) {
+    const cats = await getPublicCategories();
+    const match = cats.find((c) => c.slug === options.categorySlug);
+    if (!match) return empty;
+    categoryIdFilter = match.id;
   }
 
-  // Fallback safely if new columns aren't migrated yet
-  const { data, error } = await query.order("created_at", { ascending: false }).limit(200);
-  if (error || !data) {
-    if (error?.message?.includes("column")) {
-      const legacyQuery = supabase
-        .from("products")
-        .select("id, name, category, description, price, quantity, images, created_at")
-        .order("created_at", { ascending: false })
-        .limit(200);
-      const legacyRes =
-        options.group && options.group !== "all"
-          ? await legacyQuery.eq("category", options.group)
-          : await legacyQuery;
-      if (legacyRes.error || !legacyRes.data) return empty;
-      return filterSortPaginate(
-        legacyRes.data.map((r) => normalizeProduct(r as Record<string, unknown>)),
-        options,
-        page,
-        pageSize
-      );
+  const tokens = tokenizeUnaccentSearch(options.search);
+  const sort = options.sort ?? "newest";
+
+  const buildQuery = (useSearchText: boolean) => {
+    let q = supabase
+      .from("products")
+      .select(PRODUCT_CARD_COLUMNS, { count: "exact" })
+      .eq("is_published", true);
+
+    if (options.group && options.group !== "all") {
+      q = q.eq("category", options.group);
     }
-    return empty;
+    if (categoryIdFilter) {
+      q = q.eq("category_id", categoryIdFilter);
+    }
+    if (options.featuredOnly) {
+      q = q.eq("is_featured", true);
+    }
+    if (options.inStockOnly) {
+      q = q.gt("quantity", 0);
+    }
+
+    if (tokens.length > 0) {
+      if (useSearchText) {
+        for (const token of tokens) {
+          q = q.ilike("search_text", `%${token}%`);
+        }
+      } else {
+        for (const token of tokens) {
+          q = q.or(`name.ilike.%${token}%,sku.ilike.%${token}%`);
+        }
+      }
+    }
+
+    switch (sort) {
+      case "price-asc":
+        return q
+          .order("is_contact_price", { ascending: true })
+          .order("price_vnd", { ascending: true, nullsFirst: false })
+          .order("id", { ascending: false })
+          .range(from, to);
+      case "price-desc":
+        return q
+          .order("is_contact_price", { ascending: true })
+          .order("price_vnd", { ascending: false, nullsFirst: false })
+          .order("id", { ascending: false })
+          .range(from, to);
+      case "name-asc":
+        return q
+          .order("name", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to);
+      default:
+        return q
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, to);
+    }
+  };
+
+  let { data, count, error } = await buildQuery(tokens.length > 0);
+  // Safe fallback if migration 009 (search_text column) hasn't run on DB yet
+  if (error && tokens.length > 0 && error.message?.includes("search_text")) {
+    const retry = await buildQuery(false);
+    data = retry.data;
+    count = retry.count;
+    error = retry.error;
   }
 
-  const normalized = data.map((r) => normalizeProduct(r as Record<string, unknown>));
-  return filterSortPaginate(normalized, options, page, pageSize);
+  if (error || !data) return empty;
+  const items = data.map((r) => normalizeProduct(r as Record<string, unknown>));
+  return buildPaginatedResult(items, count, page, pageSize);
 }
 
-function filterSortPaginate(
-  all: Product[],
-  options: ProductQueryOptions,
-  page: number,
-  pageSize: number
-): PaginatedResult<Product> {
-  let list = all;
-
-  if (options.inStockOnly) {
-    list = list.filter((p) => p.quantity > 0);
-  }
-
-  if (options.search && options.search.trim()) {
-    const tokens = removeVietnameseTones(options.search.trim().toLowerCase())
-      .split(/\s+/)
-      .filter(Boolean);
-    list = list.filter((p) => {
-      const haystack = removeVietnameseTones(
-        `${p.name} ${p.sku ?? ""} ${p.description} ${p.specs.map((s) => `${s.label} ${s.value}`).join(" ")}`.toLowerCase()
-      );
-      return tokens.every((t) => haystack.includes(t));
-    });
-  }
-
-  switch (options.sort) {
-    case "price-asc":
-      list = [...list].sort((a, b) => {
-        const pa = a.is_contact_price || !a.price_vnd ? Number.MAX_SAFE_INTEGER : a.price_vnd;
-        const pb = b.is_contact_price || !b.price_vnd ? Number.MAX_SAFE_INTEGER : b.price_vnd;
-        return pa - pb;
-      });
-      break;
-    case "price-desc":
-      list = [...list].sort((a, b) => {
-        const pa = a.is_contact_price || !a.price_vnd ? -1 : a.price_vnd;
-        const pb = b.is_contact_price || !b.price_vnd ? -1 : b.price_vnd;
-        return pb - pa;
-      });
-      break;
-    case "name-asc":
-      list = [...list].sort((a, b) => a.name.localeCompare(b.name, "vi"));
-      break;
-    default:
-      list = [...list].sort(
-        (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-      );
-  }
-
-  const total = list.length;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  const safePage = Math.min(page, totalPages);
-  const start = (safePage - 1) * pageSize;
-
-  return {
-    items: list.slice(start, start + pageSize),
-    total,
-    page: safePage,
-    pageSize,
-    totalPages,
+export async function getPublicProducts(
+  options: ProductQueryOptions = {}
+): Promise<PaginatedResult<Product>> {
+  const normalized: ProductQueryOptions = {
+    group: options.group ?? "all",
+    categorySlug: options.categorySlug || undefined,
+    search: sanitizeSearchQuery(options.search) || undefined,
+    sort: options.sort ?? "newest",
+    inStockOnly: Boolean(options.inStockOnly),
+    featuredOnly: Boolean(options.featuredOnly),
+    page: Math.max(1, Math.floor(Number(options.page) || 1)),
+    pageSize: Math.min(48, Math.max(1, Math.floor(Number(options.pageSize) || 12))),
   };
+
+  const groupTag =
+    normalized.group === "mua-ban" || normalized.group === "linh-kien"
+      ? CACHE_TAGS.productGroup(normalized.group)
+      : CACHE_TAGS.products;
+
+  const key = JSON.stringify(normalized);
+  const cached = unstable_cache(
+    () => fetchPublicProductsUncached(normalized),
+    ["public-products", key],
+    {
+      tags: [CACHE_TAGS.products, groupTag],
+      revalidate: CATALOG_CACHE_SECONDS,
+    }
+  );
+  return cached();
 }
 
 export async function getPublicProductBySlug(slug: string): Promise<Product | null> {
-  const supabase = getSupabasePublicClient();
-  if (!supabase) return null;
+  const safeSlug = slug.trim().slice(0, 220);
+  if (!safeSlug) return null;
 
-  const { data, error } = await supabase
-    .from("products")
-    .select(PRODUCT_LIST_COLUMNS)
-    .eq("slug", slug)
-    .eq("is_published", true)
-    .maybeSingle();
-
-  if (!error && data) {
-    return normalizeProduct(data as Record<string, unknown>);
-  }
-
-  // Fallback: match numeric id suffix (e.g., san-pham-123 or direct id)
-  const idMatch = slug.match(/(\d+)$/);
-  if (idMatch) {
-    const id = Number(idMatch[1]);
-    if (Number.isInteger(id) && id > 0) {
-      const byId = await supabase
+  const cached = unstable_cache(
+    async (): Promise<Product | null> => {
+      const supabase = getSupabasePublicClient();
+      if (!supabase) return null;
+      const { data, error } = await supabase
         .from("products")
-        .select("id, name, category, description, price, quantity, images, created_at")
-        .eq("id", id)
+        .select(PRODUCT_DETAIL_COLUMNS)
+        .eq("slug", safeSlug)
+        .eq("is_published", true)
         .maybeSingle();
-      if (!byId.error && byId.data) {
-        return normalizeProduct(byId.data as Record<string, unknown>);
-      }
-    }
-  }
 
-  return null;
+      if (!error && data) return normalizeProduct(data as Record<string, unknown>);
+
+      const idMatch = safeSlug.match(/(\d+)$/);
+      if (idMatch) {
+        const id = Number(idMatch[1]);
+        if (Number.isInteger(id) && id > 0) {
+          const byId = await supabase
+            .from("products")
+            .select(PRODUCT_DETAIL_COLUMNS)
+            .eq("id", id)
+            .eq("is_published", true)
+            .maybeSingle();
+          if (!byId.error && byId.data) return normalizeProduct(byId.data as Record<string, unknown>);
+        }
+      }
+      return null;
+    },
+    ["public-product-slug", safeSlug],
+    {
+      tags: [CACHE_TAGS.products, CACHE_TAGS.productSlug(safeSlug)],
+      revalidate: CATALOG_CACHE_SECONDS,
+    }
+  );
+
+  return cached();
 }
 
 export async function getRelatedProducts(product: Product, limit = 4): Promise<Product[]> {
@@ -241,109 +225,135 @@ export async function getRelatedProducts(product: Product, limit = 4): Promise<P
   return res.items.filter((p) => p.id !== product.id).slice(0, limit);
 }
 
-export async function getPublicPosts(limit = 30): Promise<PostSummary[]> {
+async function fetchPublicPostsPaginatedUncached(
+  options: PostQueryOptions
+): Promise<PaginatedResult<PostSummary>> {
+  const { page, pageSize, from, to } = normalizePagination(options.page, options.pageSize, 12, 48);
+  const empty = buildPaginatedResult<PostSummary>([], 0, page, pageSize);
+
   const supabase = getSupabasePublicClient();
-  if (!supabase) return [];
+  if (!supabase) return empty;
 
-  const { data, error } = await supabase
-    .from("posts")
-    .select(POST_SUMMARY_COLUMNS)
-    .eq("is_published", true)
-    .order("created_at", { ascending: false })
-    .limit(limit);
+  const tokens = tokenizeUnaccentSearch(options.search);
+  const buildQuery = (useSearchText: boolean) => {
+    let q = supabase
+      .from("posts")
+      .select(POST_SUMMARY_COLUMNS, { count: "exact" })
+      .eq("is_published", true);
 
-  if (error || !data) {
-    if (error?.message?.includes("column")) {
-      const legacy = await supabase
-        .from("posts")
-        .select("id, title, slug, meta_description, category, image, created_at")
-        .order("created_at", { ascending: false })
-        .limit(limit);
-      if (legacy.error || !legacy.data) return [];
-      return legacy.data.map((p) => ({
-        id: String(p.id),
-        title: String(p.title ?? ""),
-        slug: String(p.slug ?? ""),
-        excerpt: "",
-        meta_description: String(p.meta_description ?? ""),
-        category: String(p.category ?? "kien-thuc"),
-        image: String(p.image ?? ""),
-        created_at: String(p.created_at ?? ""),
-      })).filter((p) => p.slug.length > 0);
+    if (tokens.length > 0) {
+      if (useSearchText) {
+        for (const token of tokens) {
+          q = q.ilike("search_text", `%${token}%`);
+        }
+      } else {
+        for (const token of tokens) {
+          q = q.or(`title.ilike.%${token}%,meta_description.ilike.%${token}%`);
+        }
+      }
     }
-    return [];
+    return q.order("created_at", { ascending: false }).order("id", { ascending: false }).range(from, to);
+  };
+
+  let { data, count, error } = await buildQuery(tokens.length > 0);
+  if (error && tokens.length > 0 && error.message?.includes("search_text")) {
+    const retry = await buildQuery(false);
+    data = retry.data;
+    count = retry.count;
+    error = retry.error;
   }
 
-  return (data as PostSummary[]).filter((p) => p.slug && p.slug.trim().length > 0);
+  if (error || !data) return empty;
+  const items = (data as PostSummary[]).filter((p) => p.slug && p.slug.trim().length > 0);
+  return buildPaginatedResult(items, count, page, pageSize);
+}
+
+export async function getPublicPostsPaginated(
+  options: PostQueryOptions = {}
+): Promise<PaginatedResult<PostSummary>> {
+  const normalized = {
+    search: sanitizeSearchQuery(options.search) || undefined,
+    page: Math.max(1, Math.floor(Number(options.page) || 1)),
+    pageSize: Math.min(48, Math.max(1, Math.floor(Number(options.pageSize) || 12))),
+  };
+  const key = JSON.stringify(normalized);
+  const cached = unstable_cache(
+    () => fetchPublicPostsPaginatedUncached(normalized),
+    ["public-posts-paginated", key],
+    { tags: [CACHE_TAGS.posts], revalidate: CATALOG_CACHE_SECONDS }
+  );
+  return cached();
+}
+
+export async function getPublicPosts(limit = 30): Promise<PostSummary[]> {
+  const res = await getPublicPostsPaginated({ page: 1, pageSize: Math.min(48, Math.max(1, limit)) });
+  return res.items;
 }
 
 export async function getPublicPostBySlug(slug: string): Promise<Post | null> {
+  const safeSlug = slug.trim().slice(0, 220);
+  if (!safeSlug) return null;
+
+  const cached = unstable_cache(
+    async (): Promise<Post | null> => {
+      const supabase = getSupabasePublicClient();
+      if (!supabase) return null;
+      const { data, error } = await supabase
+        .from("posts")
+        .select(POST_DETAIL_COLUMNS)
+        .eq("slug", safeSlug)
+        .eq("is_published", true)
+        .maybeSingle();
+      if (!error && data) return data as Post;
+      return null;
+    },
+    ["public-post-slug", safeSlug],
+    { tags: [CACHE_TAGS.posts, CACHE_TAGS.postSlug(safeSlug)], revalidate: CATALOG_CACHE_SECONDS }
+  );
+  return cached();
+}
+
+async function fetchAllTableSlugs(table: "posts" | "products") {
   const supabase = getSupabasePublicClient();
-  if (!supabase) return null;
+  if (!supabase) return [];
+  const results: Array<{ slug: string; updated_at: string }> = [];
 
-  const { data, error } = await supabase
-    .from("posts")
-    .select("id, title, slug, content, excerpt, meta_description, category, image, author_name, is_published, created_at, updated_at")
-    .eq("slug", slug)
-    .eq("is_published", true)
-    .maybeSingle();
+  for (let batch = 0; batch < SITEMAP_MAX_BATCHES; batch++) {
+    const from = batch * SITEMAP_BATCH_SIZE;
+    const to = from + SITEMAP_BATCH_SIZE - 1;
+    const { data, error } = await supabase
+      .from(table)
+      .select("slug, updated_at")
+      .eq("is_published", true)
+      .order("updated_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, to);
 
-  if (!error && data) return data as Post;
-
-  if (error?.message?.includes("column")) {
-    const legacy = await supabase
-      .from("posts")
-      .select("id, title, slug, content, meta_description, category, image, created_at, updated_at")
-      .eq("slug", slug)
-      .maybeSingle();
-    if (!legacy.error && legacy.data) {
-      return {
-        ...(legacy.data as Omit<Post, "excerpt" | "author_name" | "is_published">),
-        excerpt: "",
-        author_name: "N.A.T Automation",
-        is_published: true,
-      };
+    if (error || !data || data.length === 0) break;
+    for (const r of data) {
+      if (typeof r.slug === "string" && r.slug.length > 0) {
+        results.push({
+          slug: r.slug,
+          updated_at: String(r.updated_at || new Date().toISOString()),
+        });
+      }
     }
+    if (data.length < SITEMAP_BATCH_SIZE) break;
   }
-
-  return null;
+  return results;
 }
 
-export async function getAllPublicSlugsForSitemap(): Promise<{
-  posts: Array<{ slug: string; updated_at: string }>;
-  products: Array<{ slug: string; updated_at: string }>;
-}> {
-  const supabase = getSupabasePublicClient();
-  if (!supabase) return { posts: [], products: [] };
-
-  const [postsRes, productsRes] = await Promise.all([
-    supabase
-      .from("posts")
-      .select("slug, updated_at")
-      .eq("is_published", true)
-      .order("updated_at", { ascending: false })
-      .limit(500),
-    supabase
-      .from("products")
-      .select("slug, updated_at")
-      .eq("is_published", true)
-      .order("updated_at", { ascending: false })
-      .limit(500),
-  ]);
-
-  const posts =
-    postsRes.error || !postsRes.data
-      ? []
-      : postsRes.data
-          .filter((r) => typeof r.slug === "string" && r.slug.length > 0)
-          .map((r) => ({ slug: r.slug as string, updated_at: String(r.updated_at || new Date().toISOString()) }));
-
-  const products =
-    productsRes.error || !productsRes.data
-      ? []
-      : productsRes.data
-          .filter((r) => typeof r.slug === "string" && r.slug.length > 0)
-          .map((r) => ({ slug: r.slug as string, updated_at: String(r.updated_at || new Date().toISOString()) }));
-
-  return { posts, products };
-}
+export const getAllPublicSlugsForSitemap = unstable_cache(
+  async (): Promise<{
+    posts: Array<{ slug: string; updated_at: string }>;
+    products: Array<{ slug: string; updated_at: string }>;
+  }> => {
+    const [posts, products] = await Promise.all([
+      fetchAllTableSlugs("posts"),
+      fetchAllTableSlugs("products"),
+    ]);
+    return { posts, products };
+  },
+  ["sitemap-public-slugs"],
+  { tags: [CACHE_TAGS.sitemap], revalidate: CATALOG_CACHE_SECONDS }
+);

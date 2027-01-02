@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Shield } from "lucide-react";
@@ -12,11 +12,14 @@ export function AdminLoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const submittingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError(null);
+    submittingRef.current = true;
     setLoading(true);
     try {
       const res = await fetch("/api/admin/login", {
@@ -34,6 +37,7 @@ export function AdminLoginForm() {
     } catch {
       setError("Không thể kết nối máy chủ. Vui lòng thử lại.");
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };
@@ -81,8 +85,8 @@ export function AdminLoginForm() {
             </div>
           )}
 
-          <Button type="submit" size="lg" disabled={loading} className="w-full">
-            {loading ? "Đang xác thực..." : "Đăng nhập"}
+          <Button type="submit" size="lg" loading={loading} loadingText="Đang xác thực..." className="w-full">
+            Đăng nhập
           </Button>
         </form>
 

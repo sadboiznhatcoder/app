@@ -7,6 +7,7 @@ import { getPublicPostBySlug, getPublicPosts } from "@/lib/catalog";
 import { SITE_CONFIG } from "@/lib/site-config";
 import { formatDateVi, slugify } from "@/lib/format";
 import { looksLikeHtml, safeJsonLd, sanitizePostHtml } from "@/lib/sanitize";
+import { buildBreadcrumbSchema, buildPageMetadata, stripHtmlForMeta } from "@/lib/seo";
 import { QuoteForm } from "@/components/forms/QuoteForm";
 
 export const revalidate = 300;
@@ -50,23 +51,17 @@ export async function generateMetadata({
     return { title: "Không tìm thấy bài viết" };
   }
 
-  const description = post.meta_description || post.excerpt || post.title;
-  const url = `${SITE_CONFIG.siteUrl}/kien-thuc/${post.slug}`;
+  const description = stripHtmlForMeta(post.meta_description || post.excerpt || post.title, 158);
 
-  return {
+  return buildPageMetadata({
     title: post.title,
     description,
-    alternates: { canonical: url },
-    openGraph: {
-      title: post.title,
-      description,
-      url,
-      type: "article",
-      publishedTime: post.created_at,
-      modifiedTime: post.updated_at || post.created_at,
-      images: post.image ? [{ url: post.image, alt: post.title }] : undefined,
-    },
-  };
+    pathname: `/kien-thuc/${post.slug}`,
+    type: "article",
+    publishedTime: post.created_at,
+    modifiedTime: post.updated_at || post.created_at,
+    image: post.image || null,
+  });
 }
 
 export default async function KienThucDetailPage({
@@ -89,7 +84,7 @@ export default async function KienThucDetailPage({
     "@context": "https://schema.org",
     "@type": "Article",
     headline: post.title,
-    description: post.meta_description || post.excerpt || post.title,
+    description: stripHtmlForMeta(post.meta_description || post.excerpt || post.title, 200),
     image: post.image || undefined,
     datePublished: post.created_at,
     dateModified: post.updated_at || post.created_at,
@@ -104,15 +99,11 @@ export default async function KienThucDetailPage({
     },
   };
 
-  const breadcrumbSchema = {
-    "@context": "https://schema.org",
-    "@type": "BreadcrumbList",
-    itemListElement: [
-      { "@type": "ListItem", position: 1, name: "Trang chủ", item: SITE_CONFIG.siteUrl },
-      { "@type": "ListItem", position: 2, name: "Kiến thức", item: `${SITE_CONFIG.siteUrl}/kien-thuc` },
-      { "@type": "ListItem", position: 3, name: post.title, item: `${SITE_CONFIG.siteUrl}/kien-thuc/${post.slug}` },
-    ],
-  };
+  const breadcrumbSchema = buildBreadcrumbSchema([
+    { name: "Trang chủ", pathname: "/" },
+    { name: "Kiến thức", pathname: "/kien-thuc" },
+    { name: post.title, pathname: `/kien-thuc/${post.slug}` },
+  ]);
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
@@ -180,7 +171,7 @@ export default async function KienThucDetailPage({
 
           {isHtml ? (
             <div
-              className="space-y-4 text-base text-[#14181D] leading-relaxed [&_h2]:text-xl [&_h2]:font-bold [&_h2]:mt-6 [&_h3]:text-lg [&_h3]:font-bold [&_h3]:mt-5 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_a]:text-[#0B4F8A] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[#B8C2CE] [&_blockquote]:pl-4 [&_blockquote]:text-[#525C69] [&_code]:bg-[#F1F4F8] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_pre]:bg-[#14181D] [&_pre]:text-[#E5EAF0] [&_pre]:p-4 [&_pre]:rounded [&_pre]:overflow-x-auto [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-[#D9DFE6] [&_th]:bg-[#F1F4F8] [&_th]:px-3 [&_th]:py-2 [&_td]:border [&_td]:border-[#D9DFE6] [&_td]:px-3 [&_td]:py-2"
+              className="article-content space-y-4 text-base text-[#14181D] leading-relaxed [&_h2]:text-xl [&_h2]:font-bold [&_h2]:mt-6 [&_h3]:text-lg [&_h3]:font-bold [&_h3]:mt-5 [&_ul]:list-disc [&_ul]:pl-6 [&_ol]:list-decimal [&_ol]:pl-6 [&_a]:text-[#0B4F8A] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[#B8C2CE] [&_blockquote]:pl-4 [&_blockquote]:text-[#525C69] [&_code]:bg-[#F1F4F8] [&_code]:px-1.5 [&_code]:py-0.5 [&_code]:rounded [&_pre]:bg-[#14181D] [&_pre]:text-[#E5EAF0] [&_pre]:p-4 [&_pre]:rounded [&_pre]:overflow-x-auto [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-[#D9DFE6] [&_th]:bg-[#F1F4F8] [&_th]:px-3 [&_th]:py-2 [&_td]:border [&_td]:border-[#D9DFE6] [&_td]:px-3 [&_td]:py-2"
               dangerouslySetInnerHTML={{ __html: htmlWithIds }}
             />
           ) : (

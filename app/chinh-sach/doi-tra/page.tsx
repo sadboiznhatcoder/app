@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { SITE_CONFIG } from "@/lib/site-config";
+import { buildPageMetadata } from "@/lib/seo";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = buildPageMetadata({
   title: "Chính sách đổi trả",
   description: `Quy trình kiểm tra và đổi trả hàng hóa tại ${SITE_CONFIG.brandName}.`,
-  alternates: { canonical: `${SITE_CONFIG.siteUrl}/chinh-sach/doi-tra` },
-};
+  pathname: "/chinh-sach/doi-tra",
+});
 
 export default function DoiTraPolicyPage() {
   return (

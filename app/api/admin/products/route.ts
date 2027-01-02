@@ -7,6 +7,15 @@ import { isSameOriginRequest, requireAdminApi } from "@/lib/auth";
 import { getSupabaseAdminClient } from "@/lib/supabase/server";
 import { slugify } from "@/lib/format";
 import { isSafeUrl } from "@/lib/sanitize";
+import { getProductMutationTags, invalidateCacheTags } from "@/lib/cache-tags";
+import { recordAdminAudit } from "@/lib/audit-log";
+import {
+  buildPaginatedResult,
+  escapeLikePattern,
+  normalizePagination,
+  sanitizeSearchQuery,
+  tokenizeUnaccentSearch,
+} from "@/lib/catalog-query";
 
 const specSchema = z.object({
   label: z.string().trim().min(1).max(80),
@@ -32,18 +41,26 @@ const productSchema = z.object({
     .default([]),
   is_published: z.boolean().default(true),
   is_featured: z.boolean().default(false),
+  vat_rate_pct: z.union([z.literal(0), z.literal(8), z.literal(10)]).nullable().optional().default(null),
 });
 
-function revalidateProductPaths(slug?: string) {
+function revalidateProductPaths(slug?: string, category?: string, oldSlug?: string, oldCategory?: string) {
   revalidatePath("/");
   revalidatePath("/mua-ban");
   revalidatePath("/linh-kien");
   revalidatePath("/sitemap.xml");
   if (slug) revalidatePath(`/san-pham/${slug}`);
+  if (oldSlug && oldSlug !== slug) revalidatePath(`/san-pham/${oldSlug}`);
+
+  const tags = [
+    ...getProductMutationTags(slug, category),
+    ...(oldSlug || oldCategory ? getProductMutationTags(oldSlug, oldCategory) : []),
+  ];
+  invalidateCacheTags(tags);
 }
 
-export async function GET() {
-  const { response } = await requireAdminApi();
+export async function GET(request: Request) {
+  const { response } = await requireAdminApi("products:read");
   if (response) return response;
 
   const supabase = getSupabaseAdminClient();
@@ -51,25 +68,65 @@ export async function GET() {
     return NextResponse.json({ success: false, error: "Chưa cấu hình SUPABASE_SERVICE_ROLE_KEY." }, { status: 503 });
   }
 
-  const { data, error } = await supabase
-    .from("products")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(500);
+  const { searchParams } = new URL(request.url);
+  const { page, pageSize, from, to } = normalizePagination(
+    Number(searchParams.get("page") || 1),
+    Number(searchParams.get("pageSize") || 25),
+    25,
+    100
+  );
+  const category = searchParams.get("category")?.trim() || "";
+  const rawQ = searchParams.get("q") || "";
+  const tokens = tokenizeUnaccentSearch(rawQ);
+  const safeFallbackQ = escapeLikePattern(sanitizeSearchQuery(rawQ));
+
+  const runQuery = async (useSearchText: boolean) => {
+    let query = supabase
+      .from("products")
+      .select("*", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, to);
+
+    if (category === "mua-ban" || category === "linh-kien") {
+      query = query.eq("category", category);
+    }
+
+    if (tokens.length > 0 && useSearchText) {
+      for (const token of tokens) {
+        query = query.ilike("search_text", `%${token}%`);
+      }
+    } else if (safeFallbackQ) {
+      query = query.or(`name.ilike.%${safeFallbackQ}%,sku.ilike.%${safeFallbackQ}%`);
+    }
+
+    return query;
+  };
+
+  let { data, error, count } = await runQuery(true);
+  if (error?.message?.includes("search_text")) {
+    const retry = await runQuery(false);
+    data = retry.data;
+    error = retry.error;
+    count = retry.count;
+  }
 
   if (error) {
     return NextResponse.json({ success: false, error: "Không tải được danh sách sản phẩm." }, { status: 500 });
   }
 
-  return NextResponse.json({ success: true, items: data || [] });
+  return NextResponse.json({
+    success: true,
+    ...buildPaginatedResult(data || [], count, page, pageSize),
+  });
 }
 
 export async function POST(request: Request) {
   if (!isSameOriginRequest(request)) {
     return NextResponse.json({ success: false, error: "Yêu cầu không hợp lệ." }, { status: 403 });
   }
-  const { response } = await requireAdminApi();
-  if (response) return response;
+  const { admin, response } = await requireAdminApi("products:write");
+  if (response || !admin) return response;
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -94,7 +151,7 @@ export async function POST(request: Request) {
   }
 
   const baseSlug = slugify(v.slug || v.name) || `san-pham-${Date.now()}`;
-  const payload = {
+  const basePayload = {
     name: v.name,
     slug: baseSlug,
     sku: v.sku || null,
@@ -110,8 +167,20 @@ export async function POST(request: Request) {
     is_published: v.is_published,
     is_featured: v.is_featured,
   };
+  const fullPayload = { ...basePayload, vat_rate_pct: v.vat_rate_pct ?? null };
 
-  const { data, error } = await supabase.from("products").insert(payload).select().single();
+  let { data, error } = await supabase.from("products").insert(fullPayload).select().single();
+  if (error?.message?.includes("vat_rate_pct")) {
+    if (v.vat_rate_pct !== null && v.vat_rate_pct !== undefined) {
+      return NextResponse.json(
+        { success: false, error: "Chưa áp dụng migration 013_document_sequences_and_tax.sql để đặt thuế suất riêng." },
+        { status: 503 }
+      );
+    }
+    const retry = await supabase.from("products").insert(basePayload).select().single();
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) {
     if (error.message.includes("duplicate") || error.message.includes("unique")) {
       return NextResponse.json({ success: false, error: "Slug sản phẩm đã tồn tại." }, { status: 409 });
@@ -119,7 +188,20 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: false, error: "Không thể thêm sản phẩm." }, { status: 500 });
   }
 
-  revalidateProductPaths(data?.slug);
+  revalidateProductPaths(data?.slug, data?.category);
+  await recordAdminAudit({
+    actor: admin,
+    action: "product.create",
+    entityType: "product",
+    entityId: String(data?.id ?? ""),
+    after: {
+      name: data?.name,
+      slug: data?.slug,
+      price_vnd: data?.price_vnd,
+      quantity: data?.quantity,
+      vat_rate_pct: data?.vat_rate_pct ?? null,
+    },
+  });
   return NextResponse.json({ success: true, item: data }, { status: 201 });
 }
 
@@ -127,8 +209,8 @@ export async function PATCH(request: Request) {
   if (!isSameOriginRequest(request)) {
     return NextResponse.json({ success: false, error: "Yêu cầu không hợp lệ." }, { status: 403 });
   }
-  const { response } = await requireAdminApi();
-  if (response) return response;
+  const { admin, response } = await requireAdminApi("products:write");
+  if (response || !admin) return response;
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -154,7 +236,7 @@ export async function PATCH(request: Request) {
     );
   }
 
-  const payload = {
+  const basePayload = {
     name: v.name,
     slug: slugify(v.slug || v.name) || `san-pham-${v.id}`,
     sku: v.sku || null,
@@ -170,13 +252,45 @@ export async function PATCH(request: Request) {
     is_published: v.is_published,
     is_featured: v.is_featured,
   };
+  const fullPayload = { ...basePayload, vat_rate_pct: v.vat_rate_pct ?? null };
 
-  const { data, error } = await supabase.from("products").update(payload).eq("id", v.id).select().single();
+  const { data: prev } = await supabase
+    .from("products")
+    .select("slug, category")
+    .eq("id", v.id)
+    .maybeSingle();
+
+  let { data, error } = await supabase.from("products").update(fullPayload).eq("id", v.id).select().single();
+  if (error?.message?.includes("vat_rate_pct")) {
+    if (v.vat_rate_pct !== null && v.vat_rate_pct !== undefined) {
+      return NextResponse.json(
+        { success: false, error: "Chưa áp dụng migration 013_document_sequences_and_tax.sql để đặt thuế suất riêng." },
+        { status: 503 }
+      );
+    }
+    const retry = await supabase.from("products").update(basePayload).eq("id", v.id).select().single();
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) {
     return NextResponse.json({ success: false, error: "Không thể cập nhật sản phẩm." }, { status: 500 });
   }
 
-  revalidateProductPaths(data?.slug);
+  revalidateProductPaths(data?.slug, data?.category, prev?.slug, prev?.category);
+  await recordAdminAudit({
+    actor: admin,
+    action: "product.update",
+    entityType: "product",
+    entityId: String(data?.id ?? v.id),
+    before: prev,
+    after: {
+      name: data?.name,
+      slug: data?.slug,
+      price_vnd: data?.price_vnd,
+      quantity: data?.quantity,
+      vat_rate_pct: data?.vat_rate_pct ?? null,
+    },
+  });
   return NextResponse.json({ success: true, item: data });
 }
 
@@ -184,8 +298,8 @@ export async function DELETE(request: Request) {
   if (!isSameOriginRequest(request)) {
     return NextResponse.json({ success: false, error: "Yêu cầu không hợp lệ." }, { status: 403 });
   }
-  const { response } = await requireAdminApi();
-  if (response) return response;
+  const { admin, response } = await requireAdminApi("products:write");
+  if (response || !admin) return response;
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -197,11 +311,23 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ success: false, error: "ID sản phẩm không hợp lệ." }, { status: 400 });
   }
 
-  const { error } = await supabase.from("products").delete().eq("id", id);
+  const { data: deleted, error } = await supabase
+    .from("products")
+    .delete()
+    .eq("id", id)
+    .select("slug, category")
+    .maybeSingle();
   if (error) {
     return NextResponse.json({ success: false, error: "Không thể xóa sản phẩm." }, { status: 500 });
   }
 
-  revalidateProductPaths();
+  revalidateProductPaths(deleted?.slug, deleted?.category);
+  await recordAdminAudit({
+    actor: admin,
+    action: "product.delete",
+    entityType: "product",
+    entityId: String(id),
+    before: deleted,
+  });
   return NextResponse.json({ success: true });
 }

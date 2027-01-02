@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { MapPin, CheckCircle2, Phone, MessageCircle } from "lucide-react";
 import { SITE_CONFIG } from "@/lib/site-config";
 import { safeJsonLd } from "@/lib/sanitize";
+import { buildBreadcrumbSchema, buildPageMetadata } from "@/lib/seo";
 import { QuoteForm } from "@/components/forms/QuoteForm";
 
 export const revalidate = 3600;
@@ -62,17 +63,11 @@ export async function generateMetadata({
     return { title: "Không tìm thấy trang dịch vụ" };
   }
 
-  return {
+  return buildPageMetadata({
     title: area.fullName,
     description: area.description,
-    alternates: { canonical: `${SITE_CONFIG.siteUrl}/dich-vu/${slug}` },
-    openGraph: {
-      title: `${area.fullName} | ${SITE_CONFIG.brandName}`,
-      description: area.description,
-      url: `${SITE_CONFIG.siteUrl}/dich-vu/${slug}`,
-      type: "website",
-    },
-  };
+    pathname: `/dich-vu/${slug}`,
+  });
 }
 
 export default async function DichVuLocalPage({
@@ -111,11 +106,21 @@ export default async function DichVuLocalPage({
     "Tư vấn nâng cấp tủ điện, PLC và biến tần",
   ];
 
+  const breadcrumbSchema = buildBreadcrumbSchema([
+    { name: "Trang chủ", pathname: "/" },
+    { name: "Sửa chữa máy CNC", pathname: "/sua-chua" },
+    { name: area.name, pathname: `/dich-vu/${slug}` },
+  ]);
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-10">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: safeJsonLd(schema) }}
+      />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: safeJsonLd(breadcrumbSchema) }}
       />
 
       <nav aria-label="Đường dẫn" className="text-xs text-[#525C69] flex flex-wrap items-center gap-1.5">

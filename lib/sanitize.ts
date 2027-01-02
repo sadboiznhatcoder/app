@@ -39,11 +39,12 @@ export function sanitizePostHtml(input: string): string {
     allowedTags: ALLOWED_TAGS,
     allowedAttributes: {
       a: ["href", "title", "target", "rel"],
-      img: ["src", "alt", "title", "width", "height", "loading"],
+      img: ["src", "alt", "title", "width", "height", "loading", "decoding", "sizes"],
       th: ["colspan", "rowspan"],
       td: ["colspan", "rowspan"],
     },
     allowedSchemes: ["http", "https", "mailto", "tel"],
+    exclusiveFilter: (frame) => frame.tag === "img" && !frame.attribs.src,
     transformTags: {
       a: (tagName, attribs) => {
         const href = attribs.href && isSafeUrl(attribs.href) ? attribs.href : "#";
@@ -57,16 +58,35 @@ export function sanitizePostHtml(input: string): string {
           },
         };
       },
-      img: (tagName, attribs) => ({
-        tagName,
-        attribs: {
-          src: attribs.src && isSafeUrl(attribs.src) ? attribs.src : "",
-          alt: attribs.alt || "",
-          loading: "lazy",
-        },
-      }),
+      img: (tagName, attribs) => {
+        const safeSrc = attribs.src && isSafeUrl(attribs.src) ? attribs.src.trim() : "";
+        const width = parseImageDimension(attribs.width);
+        const height = parseImageDimension(attribs.height);
+        return {
+          tagName,
+          attribs: {
+            src: safeSrc,
+            alt: attribs.alt || "",
+            ...(attribs.title ? { title: attribs.title } : {}),
+            ...(width ? { width } : {}),
+            ...(height ? { height } : {}),
+            loading: "lazy",
+            decoding: "async",
+            sizes: "(max-width: 896px) 100vw, 800px",
+          },
+        };
+      },
     },
   });
+}
+
+function parseImageDimension(value?: string): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const num = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(num) || num < 1 || num > 4000) return undefined;
+  return String(num);
 }
 
 export function looksLikeHtml(input: string): boolean {

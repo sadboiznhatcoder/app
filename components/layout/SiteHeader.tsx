@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
-import { Menu, Search, ShoppingCart, X } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Heart, Menu, Search, ShoppingCart, X } from "lucide-react";
 import { SITE_CONFIG } from "@/lib/site-config";
 import { useCart } from "@/app/utils/CartContext";
+import { CUSTOMER_LISTS_EVENT, getCustomerListCounts } from "@/lib/customer-lists";
+import { MobileMenuDrawer, type NavLinkItem } from "./MobileMenuDrawer";
 
-const NAV_LINKS = [
+const NAV_LINKS: readonly NavLinkItem[] = [
   { href: "/mua-ban", label: "Máy CNC" },
   { href: "/linh-kien", label: "Linh kiện" },
   { href: "/bao-gia", label: "Báo giá" },
@@ -22,6 +24,32 @@ export function SiteHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [savedCounts, setSavedCounts] = useState({ favorites: 0, compare: 0 });
+
+  useEffect(() => {
+    const syncCounts = () => {
+      const counts = getCustomerListCounts();
+      setSavedCounts({ favorites: counts.favorites, compare: counts.compare });
+    };
+    syncCounts();
+    window.addEventListener(CUSTOMER_LISTS_EVENT, syncCounts);
+    window.addEventListener("storage", syncCounts);
+    return () => {
+      window.removeEventListener(CUSTOMER_LISTS_EVENT, syncCounts);
+      window.removeEventListener("storage", syncCounts);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!searchOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSearchOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [searchOpen]);
+
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
 
   // Admin portal renders its own dedicated workspace header
   if (pathname?.startsWith("/admin")) {
@@ -35,6 +63,8 @@ export function SiteHeader() {
     setMenuOpen(false);
     router.push(trimmed ? `/linh-kien?q=${encodeURIComponent(trimmed)}` : "/linh-kien");
   };
+
+  const savedTotal = savedCounts.favorites + savedCounts.compare;
 
   return (
     <header className="sticky top-0 z-40 bg-white border-b border-[#D9DFE6]">
@@ -70,17 +100,33 @@ export function SiteHeader() {
           })}
         </nav>
 
-        {/* Zone 3: Search + Cart + Mobile menu button */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Zone 3: Search + Saved + Cart + Mobile menu button */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setSearchOpen((v) => !v)}
-            aria-label="Mở tìm kiếm sản phẩm"
+            onClick={() => {
+              setMenuOpen(false);
+              setSearchOpen((v) => !v);
+            }}
+            aria-label={searchOpen ? "Đóng tìm kiếm sản phẩm" : "Mở tìm kiếm sản phẩm"}
             aria-expanded={searchOpen}
             className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-md text-[#14181D] hover:bg-[#F1F4F8] transition-colors cursor-pointer"
           >
-            <Search size={20} />
+            {searchOpen ? <X size={20} aria-hidden="true" /> : <Search size={20} aria-hidden="true" />}
           </button>
+
+          <Link
+            href="/da-luu"
+            aria-label={`Đã lưu và so sánh (${savedTotal} mục)`}
+            className="hidden sm:inline-flex relative min-w-[44px] min-h-[44px] items-center justify-center rounded-md text-[#14181D] hover:bg-[#F1F4F8] transition-colors"
+          >
+            <Heart size={20} aria-hidden="true" />
+            {savedTotal > 0 && (
+              <span className="absolute top-1.5 right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#0B4F8A] text-white text-[10px] font-bold leading-[18px] text-center tabular-nums">
+                {savedTotal}
+              </span>
+            )}
+          </Link>
 
           <Link
             href="/thanh-toan"
@@ -93,19 +139,22 @@ export function SiteHeader() {
 
           <button
             type="button"
-            onClick={() => setMenuOpen((v) => !v)}
+            onClick={() => {
+              setSearchOpen(false);
+              setMenuOpen((v) => !v);
+            }}
             aria-label={menuOpen ? "Đóng menu" : "Mở menu"}
             aria-expanded={menuOpen}
             className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-md text-[#14181D] hover:bg-[#F1F4F8] cursor-pointer"
           >
-            {menuOpen ? <X size={22} /> : <Menu size={22} />}
+            {menuOpen ? <X size={22} aria-hidden="true" /> : <Menu size={22} aria-hidden="true" />}
           </button>
         </div>
       </div>
 
       {/* Expandable search bar */}
       {searchOpen && (
-        <div className="border-t border-[#D9DFE6] bg-[#F7F8FA]">
+        <div className="ui-panel-enter border-t border-[#D9DFE6] bg-[#F7F8FA]">
           <form onSubmit={handleSearch} className="max-w-3xl mx-auto px-4 py-3 flex gap-2">
             <input
               type="search"
@@ -117,7 +166,7 @@ export function SiteHeader() {
             />
             <button
               type="submit"
-              className="min-h-[44px] px-5 rounded-md bg-[#0B4F8A] text-white text-sm font-semibold hover:bg-[#083B67] whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] px-5 rounded-md bg-[#0B4F8A] text-white text-sm font-semibold hover:bg-[#083B67] whitespace-nowrap shrink-0 cursor-pointer transition-colors duration-150"
             >
               Tìm
             </button>
@@ -125,35 +174,14 @@ export function SiteHeader() {
         </div>
       )}
 
-      {/* Mobile navigation drawer */}
-      {menuOpen && (
-        <nav
-          aria-label="Menu di động"
-          className="lg:hidden border-t border-[#D9DFE6] bg-white px-4 py-3 space-y-1"
-        >
-          {NAV_LINKS.map((link) => (
-            <Link
-              key={link.href}
-              href={link.href}
-              onClick={() => setMenuOpen(false)}
-              className="flex items-center min-h-[44px] px-2 text-sm font-semibold text-[#14181D] border-b border-[#ECEFF3] last:border-b-0"
-            >
-              {link.label}
-            </Link>
-          ))}
-          <div className="pt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm text-[#525C69]">
-            <Link href="/sua-chua" onClick={() => setMenuOpen(false)} className="min-h-[44px] inline-flex items-center">
-              Sửa chữa
-            </Link>
-            <Link href="/bao-duong" onClick={() => setMenuOpen(false)} className="min-h-[44px] inline-flex items-center">
-              Bảo dưỡng
-            </Link>
-            <Link href="/lien-he" onClick={() => setMenuOpen(false)} className="min-h-[44px] inline-flex items-center">
-              Liên hệ
-            </Link>
-          </div>
-        </nav>
-      )}
+      {/* Slide-over mobile navigation drawer */}
+      <MobileMenuDrawer
+        open={menuOpen}
+        onClose={closeMenu}
+        navLinks={NAV_LINKS}
+        favoriteCount={savedCounts.favorites}
+        compareCount={savedCounts.compare}
+      />
     </header>
   );
 }

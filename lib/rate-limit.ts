@@ -36,7 +36,7 @@ function checkMemoryRateLimit(key: string, max: number, windowSeconds: number): 
  * Stores hashed identifiers (never raw IP or PII).
  */
 export async function checkRateLimit(
-  scope: "login" | "order" | "lookup" | "quote" | "chat",
+  scope: "login" | "order" | "lookup" | "quote" | "chat" | "tax-preview",
   identifier: string,
   max: number,
   windowSeconds: number

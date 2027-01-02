@@ -671,7 +671,7 @@ SET public = true,
 INSERT INTO public.admins (user_id, email, role, is_active)
 SELECT id, email, 'owner', true
 FROM auth.users
-WHERE email = 'minhnhat1234depjai@gmail.com'
+WHERE email = 'REPLACE_WITH_ADMIN_EMAIL'
 ON CONFLICT (user_id) DO UPDATE
 SET role = 'owner', is_active = true, email = EXCLUDED.email;
 

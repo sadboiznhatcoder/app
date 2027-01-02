@@ -22,7 +22,7 @@
 INSERT INTO public.admins (user_id, email, role, is_active)
 SELECT id, email, 'owner', true
 FROM auth.users
-WHERE email = 'minhnhat1234depjai@gmail.com'
+WHERE email = 'REPLACE_WITH_ADMIN_EMAIL'
 ON CONFLICT (user_id) DO UPDATE
 SET role = 'owner', is_active = true, email = EXCLUDED.email;
 
@@ -313,7 +313,7 @@ OR (schemaname = 'storage' AND tablename = 'objects' AND (
 ))
 ORDER BY schemaname, tablename, policyname;
 
-SELECT id, email, role, is_active
+SELECT a.user_id, a.email, a.role, a.is_active
 FROM public.admins a
 JOIN auth.users u ON u.id = a.user_id
 WHERE a.email = 'minhnhat1234depjai@gmail.com';

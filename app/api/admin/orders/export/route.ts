@@ -3,12 +3,12 @@ export const runtime = "nodejs";
 import { NextResponse } from "next/server";
 import { requireAdminApi } from "@/lib/auth";
 import { getSupabaseAdminClient } from "@/lib/supabase/server";
-import { csvCell, formatDateVi, ORDER_STATUS_META } from "@/lib/format";
-import type { OrderStatus } from "@/lib/types";
+import { recordAdminAudit } from "@/lib/audit-log";
+import { buildOrdersCsv, getExportFilename } from "@/lib/csv-export";
 
 export async function GET(request: Request) {
-  const { response } = await requireAdminApi();
-  if (response) return response;
+  const { admin, response } = await requireAdminApi("orders:read");
+  if (response || !admin) return response;
 
   const supabase = getSupabaseAdminClient();
   if (!supabase) {
@@ -16,65 +16,59 @@ export async function GET(request: Request) {
   }
 
   const status = new URL(request.url).searchParams.get("status");
-  let query = supabase
-    .from("orders")
-    .select("order_code, created_at, status, customer_name, phone, email, address, company_name, tax_code, total_vnd, total_amount, note")
-    .order("created_at", { ascending: false })
-    .limit(1000);
+  const runQuery = async (withDocAndVat: boolean, withReconcileColumns: boolean) => {
+    const cols: string = withDocAndVat
+      ? "order_code, document_no, created_at, status, customer_name, phone, email, address, company_name, tax_code, subtotal_vnd, vat_amount_vnd, vat_rate_pct, total_vnd, total_amount, bank_ref, reconciled_amount_vnd, note"
+      : withReconcileColumns
+        ? "order_code, created_at, status, customer_name, phone, email, address, company_name, tax_code, total_vnd, total_amount, bank_ref, reconciled_amount_vnd, note"
+        : "order_code, created_at, status, customer_name, phone, email, address, company_name, tax_code, total_vnd, total_amount, note";
+    let query = supabase
+      .from("orders")
+      .select(cols)
+      .order("created_at", { ascending: false })
+      .limit(2000);
 
-  if (status && ["pending", "paid", "shipped", "completed", "cancelled"].includes(status)) {
-    query = query.eq("status", status);
+    if (status && ["pending", "paid", "shipped", "completed", "cancelled"].includes(status)) {
+      query = query.eq("status", status);
+    }
+    return query;
+  };
+
+  let { data, error } = await runQuery(true, true);
+  if (error?.message?.includes("column")) {
+    const retry010 = await runQuery(false, true);
+    data = retry010.data;
+    error = retry010.error;
+  }
+  if (error?.message?.includes("bank_ref") || error?.message?.includes("reconciled_amount_vnd")) {
+    const retry = await runQuery(false, false);
+    data = retry.data;
+    error = retry.error;
   }
 
-  const { data, error } = await query;
   if (error) {
     return NextResponse.json({ success: false, error: "Không thể xuất CSV." }, { status: 500 });
   }
 
-  const header = [
-    "Mã đơn",
-    "Ngày tạo",
-    "Trạng thái",
-    "Khách hàng",
-    "Điện thoại",
-    "Email",
-    "Địa chỉ",
-    "Công ty",
-    "MST",
-    "Tổng tiền (VND)",
-    "Ghi chú",
-  ]
-    .map(csvCell)
-    .join(",");
+  const items = (data || []) as unknown as Parameters<typeof buildOrdersCsv>[0];
+  const csvBody = buildOrdersCsv(items);
 
-  const rows = (data || []).map((o) => {
-    const statusLabel = ORDER_STATUS_META[o.status as OrderStatus]?.label || o.status;
-    const total = typeof o.total_vnd === "number" ? o.total_vnd : Math.round(Number(o.total_amount || 0));
-    return [
-      o.order_code,
-      formatDateVi(o.created_at, true),
-      statusLabel,
-      o.customer_name,
-      o.phone,
-      o.email,
-      o.address,
-      o.company_name || "",
-      o.tax_code || "",
-      total,
-      o.note || "",
-    ]
-      .map(csvCell)
-      .join(",");
+  await recordAdminAudit({
+    actor: admin,
+    action: "export.csv",
+    entityType: "orders",
+    entityId: status || "all",
+    after: { rowCount: items.length },
+    note: status ? `Xuất CSV đơn hàng (${status})` : "Xuất CSV đơn hàng",
   });
 
-  // Prefix UTF-8 BOM for proper Vietnamese rendering in Excel
-  const csvBody = `\uFEFF${[header, ...rows].join("\r\n")}`;
   return new NextResponse(csvBody, {
     status: 200,
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="don-hang-nat-cnc-${new Date().toISOString().slice(0, 10)}.csv"`,
+      "Content-Disposition": `attachment; filename="${getExportFilename("orders")}"`,
       "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
     },
   });
 }
